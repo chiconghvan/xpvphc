@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod demo;
 pub mod domain;
 pub mod shell;
@@ -15,9 +16,9 @@ gpui_kit::actions!(
     [
         GoBack,
         Quit,
-        OpenSelectedCase,
-        ShowCasePreview,
-        HideCasePreview
+        OpenSelectedRecord,
+        ShowLookupPreview,
+        HideLookupPreview
     ]
 );
 
@@ -26,12 +27,16 @@ pub fn init(cx: &mut App) {
     shell::theme::apply(ThemeMode::Light, cx);
     cx.bind_keys([
         KeyBinding::new("escape", GoBack, Some("LedgerShell")),
-        KeyBinding::new("enter", OpenSelectedCase, Some("CaseLookup > DataTable")),
-        KeyBinding::new("space", ShowCasePreview, Some("CaseLookup > DataTable")),
+        KeyBinding::new(
+            "enter",
+            OpenSelectedRecord,
+            Some("LedgerLookup > DataTable"),
+        ),
+        KeyBinding::new("space", ShowLookupPreview, Some("LedgerLookup > DataTable")),
         KeyBinding::new(
             "escape",
-            HideCasePreview,
-            Some("CasePreviewOpen || (CasePreviewOpen > DataTable)"),
+            HideLookupPreview,
+            Some("LookupPreviewOpen || (LookupPreviewOpen > LedgerLookup) || (LookupPreviewOpen > LedgerLookup > DataTable)"),
         ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -57,10 +62,6 @@ pub fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
             size(px(width), px(height)),
             cx,
         ))),
-        window_min_size: Some(size(
-            px(shell::theme::MIN_WIDTH),
-            px(shell::theme::MIN_HEIGHT),
-        )),
         app_id: Some("vn.quanlyxp.vphc.desktop".into()),
         ..WindowOptions::default()
     }

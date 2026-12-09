@@ -70,8 +70,8 @@ fn lookup_keeps_case_selection_and_restores_the_open_button(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn sidebar_and_settings_remain_available_at_minimum_width(cx: &mut TestAppContext) {
-    let (window, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 1024.0);
+fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppContext) {
+    let (window, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 680.0);
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -86,12 +86,21 @@ fn sidebar_and_settings_remain_available_at_minimum_width(cx: &mut TestAppContex
                 assert!(window.find("table").bounds().origin.y < px(200.0));
             }
         }
-        window.click("nav-settings", cx);
+        window.within("settings-menu").click("sidebar-item", cx);
         assert_eq!(shell.read(cx).page(), Page::Settings);
-        assert!(window.find("settings-theme").visible());
         assert!(window.find("choose-storage-directory").visible());
         assert!(window.find("import-database-file").visible());
-        assert!(window.find("add-sector").visible());
+        for (label, control) in [
+            ("Lĩnh vực xử phạt", "add-sector"),
+            ("Giao diện", "settings-theme"),
+        ] {
+            let tab = window.within("settings-tabs").find_by_label(label);
+            let path = tab.path();
+            let (tab_id, parent) = path.split_last().unwrap();
+            let parent_id = parent.last().unwrap().clone();
+            window.within(parent_id).click(tab_id.clone(), cx);
+            assert!(window.find(control).visible());
+        }
         window.click("settings-theme", cx);
         assert!(cx.theme().is_dark());
         assert!(window.try_find("global-search").is_none());
@@ -230,7 +239,7 @@ fn case_and_subject_profiles_expose_edit_and_delete_commands(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn preview_stays_docked_at_minimum_width_and_keeps_keyboard_commands(cx: &mut TestAppContext) {
+fn docked_preview_keeps_its_width_and_keyboard_commands(cx: &mut TestAppContext) {
     let ledger = so_xu_phat::demo::ledger();
     let first_case = ledger.cases[0].id;
     let (window, shell) = open_shell(cx, ledger, 1024.0);
@@ -268,6 +277,42 @@ fn preview_stays_docked_at_minimum_width_and_keeps_keyboard_commands(cx: &mut Te
         assert_eq!(shell.read(cx).active_child(), None);
         window.click("show-case-preview", cx);
         assert!(window.find("case-preview").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn resizing_overlays_preview_and_keeps_editor_footer_visible(cx: &mut TestAppContext) {
+    let (handle, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 1440.0);
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_resize(size(px(640.0), px(420.0)));
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let table = window.find("table").bounds();
+        let preview = window.find("case-preview").bounds();
+        assert!(preview.origin.x < table.right());
+        assert!(preview.right() <= px(640.0));
+        window.click("hide-case-preview", cx);
+        window.press("space", cx);
+        assert!(window.find("case-preview").visible());
+        window.press("escape", cx);
+        assert!(window.try_find("case-preview").is_none());
+
+        window.click("record-case", cx);
+        assert_eq!(shell.read(cx).active_child(), Some(Child::Record));
+        assert!(window.find("record-next").bounds().bottom() <= px(420.0));
+        window.click("record-cancel", cx);
+        window.click("show-case-preview", cx);
+    })
+    .unwrap();
+
+    visual.simulate_resize(size(px(1440.0), px(900.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let table = window.find("table").bounds();
+        let preview = window.find("case-preview").bounds();
+        assert!(preview.origin.x >= table.right());
     })
     .unwrap();
 }

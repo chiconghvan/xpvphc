@@ -1,19 +1,26 @@
 # Thiết kế Quản lý XP VPHC
 
-Quản lý XP VPHC dùng GPUI Kit 0.13.0 với theme sáng và tối mặc định. Cửa sổ macOS giữ thanh tiêu đề hệ điều hành. SidebarMenu có ba mục chính: Sổ vụ việc, Đối tượng và Biện pháp áp dụng; Cài đặt nằm ở chân thanh. Mỗi mục có icon Kit theo ngữ nghĩa. App chạy cho một người dùng, không có tài khoản hay phiên làm việc; SQLite nằm trong thư mục dữ liệu cục bộ có thể cấu hình.
+Sổ xử phạt dùng GPUI Kit 0.13.0 và theme sáng/tối mặc định. Cửa sổ macOS giữ thanh tiêu đề hệ điều hành. Ứng dụng chạy cho một người dùng và lưu dữ liệu trong SQLite cục bộ.
 
-## Không gian làm việc
+## Cửa sổ và bố cục
 
-- Sổ vụ việc và Đối tượng đặt bộ lọc/tìm kiếm cục bộ trên vùng bảng; tìm được theo mã nghiệp vụ. DataTable hiển thị STT, mã vụ việc/mã đối tượng và thông tin nghiệp vụ. Ngăn xem nhanh nằm cạnh bảng, cuộn độc lập. Thanh chia kéo được và giữ chiều rộng ngăn trong lần chạy. Chọn dòng cập nhật xem nhanh. Enter hoặc nhấp đúp mở chi tiết. Escape hoặc “Ẩn” đóng ngăn và trả focus về bảng. Dùng Space trong bảng hoặc nút “Xem nhanh” để mở lại. Biện pháp áp dụng dùng cùng DataTable và bộ lọc cục bộ, có hiển thị mã vụ việc và mã đối tượng tham chiếu.
-- Các màn hồ sơ dùng tiêu đề, section phẳng, DescriptionList và bảng Kit. Các tab chi tiết vụ việc giữ Tổng quan, Biên bản, Quyết định và Tài liệu. Sheet thêm tài liệu dùng hộp chọn tệp hệ điều hành.
-- Ghi sổ dùng Stepper chỉ báo, Select tìm kiếm đối tượng theo mã, tên hoặc số định danh, Form/Field và nút chuyển bước. Mã đối tượng và mã vụ việc tự tạo, lưu thành khóa tra cứu duy nhất; snapshot vụ việc tham chiếu đối tượng bằng mã. Thêm đối tượng dùng RadioGroup cho loại hồ sơ và Checkbox để chọn có người được ủy quyền. Lỗi đặt cạnh field và có nút đưa focus đến điểm sửa.
-- Cài đặt có thể chọn thư mục lưu trữ hoặc mở file database SQLite có sẵn sau khi kiểm tra cấu trúc, lựa chọn giao diện và quản lý danh mục lĩnh vực xử phạt. Các danh mục nghiệp vụ còn lại được cố định theo quy định.
+- Cửa sổ mở ở 1440 × 900 logical px. Ứng dụng dùng giới hạn của hệ điều hành khi đổi kích thước. Các ngưỡng bố cục dùng thang rem của Kit.
+- Sidebar giữ ba mục nghiệp vụ và Cài đặt ở chân thanh, cùng kiểu chọn của SidebarMenu. Dưới 47 rem chiều rộng cửa sổ, Sidebar dùng chế độ chỉ hiện icon với tên truy cập. Phép tính vùng làm việc dùng 48 logical px cho dải icon do Kit 0.13.0 quy định.
+- Tiêu đề, nút quay lại và lệnh theo màn hình nằm trên một thanh, có thể xuống dòng. Tìm kiếm và bộ lọc ở ngay trên bảng. Dưới 26 rem vùng làm việc, tìm kiếm chiếm một hàng. Cửa sổ thấp hơn 31 rem thu khoảng đệm và ẩn tổng hợp cùng thanh trạng thái để dành chỗ cho bảng.
+- Biểu mẫu chuyển từ hai cột thành một dưới 37 rem vùng làm việc. Thân biểu mẫu cuộn độc lập giữa tiêu đề và thanh nút. Chi tiết hồ sơ cuộn ở phần thân và dùng menu tràn của TabBar khi thiếu chỗ.
 
-## Bố cục và trạng thái
+## Sổ vụ việc, Đối tượng và Biện pháp áp dụng
 
-- Kích thước cửa sổ mặc định 1440 × 900, tối thiểu 1024 × 720 logical px. Sổ vụ việc giữ danh sách tối thiểu 27 rem. Ngăn xem nhanh mặc định 21 rem và kéo trong khoảng 17–28 rem. Tiêu đề ngăn luôn ở phía trên phần cuộn, cùng mức với đầu bảng.
-- Dùng token màu của theme và scale tương đối của GPUI cho chữ, khoảng cách và kích thước control. Width của Column cần giải quyết theo Pixels. Giữ nút thao tác có nhãn và dùng biến thể primary cho hành động cam kết trong form.
-- Ưu tiên Button mặc định cho lệnh cần thấy ngay và Button outline cho điều hướng quay lại hoặc thao tác thứ cấp. UUID giữ khóa nội bộ, còn mã nghiệp vụ là mã duy nhất để tra cứu và liên kết hồ sơ; bảng hiển thị STT cùng mã nghiệp vụ.
-- Root sở hữu Dialog, Sheet và Notification. Giữ hành vi Escape, focus lúc quay lại, điều hướng bằng bàn phím, trạng thái loading, disabled và empty. Chỉ hiển thị thao tác khả dụng theo điều kiện và quyền của ứng dụng.
+- DataTable dùng mật độ mặc định. STT và mã nghiệp vụ là văn bản. Khi cột vượt chiều rộng bảng, cuộn ngang trong bảng. Số vụ việc, đối tượng, quyết định và tiền phạt tổng hợp nằm trên một dòng có thể xuống hàng.
+- Sổ vụ việc và Đối tượng có ngăn xem nhanh. Khi vùng làm việc đủ cho bảng 27 rem, ngăn tối thiểu 17 rem và khoảng phân cách, hai vùng nằm cạnh nhau. Ngăn mặc định 21 rem, tối đa 28 rem theo chỗ còn lại. Khi hẹp hơn, ngăn phủ từ mép phải và bảng giữ toàn chiều rộng. Kéo thanh chia ở bố cục hai ngăn.
+- Nhấp một lần hoặc Space mở xem nhanh. Enter hoặc nhấp đúp mở hồ sơ. Escape hoặc nút chevron đóng xem nhanh và trả focus về bảng. «Mở hồ sơ» có nhãn trong ngăn. Biện pháp áp dụng mở tab Quyết định của vụ việc nguồn từ dòng được chọn.
 
-Bản HTML cũ được bảo quản dưới dạng [tư liệu lịch sử](docs/mockup/README.md). Giao diện hiện tại dùng ID cơ sở dữ liệu làm định danh nội bộ; các bảng hiển thị STT và thông tin nghiệp vụ.
+## Nút, biểu mẫu và cài đặt
+
+- Dùng Button mặc định cho lệnh thường, với icon Plus cho lệnh tạo. Dùng outline cho lệnh phụ và hủy, primary cho xác nhận bước hoặc lưu, và danger cho nút xác nhận xóa. Nút quay lại, thu gọn, sửa/xóa trong ngăn xem nhanh dùng icon Kit có tên truy cập và tooltip.
+- Ghi sổ dùng Stepper ở bố cục rộng và tên bước hiện tại khi hẹp. Select tìm đối tượng theo mã, tên hoặc số định danh. Form/Field giữ lỗi cạnh trường và có đường dẫn focus đến trường lỗi. Thêm đối tượng dùng RadioGroup cho loại hồ sơ và Checkbox cho người được ủy quyền.
+- Hồ sơ dùng DescriptionList và bảng Kit. Chi tiết vụ việc giữ các tab Tổng quan, Biên bản, Quyết định và Tài liệu. Sheet thêm tài liệu co theo cửa sổ và dùng hộp chọn tệp của hệ điều hành.
+- Cài đặt dùng ba tab Lưu trữ, Giao diện và Lĩnh vực xử phạt. Việc chọn thư mục lưu trữ hoặc mở tệp SQLite có sẵn tiếp tục đi qua kiểm tra cấu trúc dữ liệu.
+- Root quản lý Dialog, Sheet và Notification. Mỗi thao tác lưu thể hiện trạng thái đang xử lý. Mã nghiệp vụ là khóa tra cứu và liên kết hồ sơ, bên cạnh định danh nội bộ của dữ liệu.
+
+Bản HTML cũ là [tư liệu lịch sử](docs/mockup/README.md).

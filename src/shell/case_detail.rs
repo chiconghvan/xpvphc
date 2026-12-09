@@ -5,7 +5,7 @@ use super::widgets::{caption, details, placeholder, section, small_table, text_c
 use crate::domain::{Attachment as Document, Case, Id, Outcome, format_date, money};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable, Icon, WindowExt,
+    ActiveTheme, Disableable, Icon, WindowExt,
     attachment::{
         Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentMedia,
         AttachmentTitle,
@@ -17,7 +17,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, PathPromptOptions, Window, rems};
+use gpui_kit::{AnyElement, Context, PathPromptOptions, Window};
 use std::path::{Path, PathBuf};
 
 const FILE_KINDS: &[&str] = &[
@@ -47,6 +47,7 @@ impl Shell {
                 .into_any_element();
         };
         let tabs = TabBar::new("case-tabs")
+            .menu(true)
             .underline()
             .selected_index(tab.index())
             .children(
@@ -192,36 +193,40 @@ impl Shell {
         v_flex()
             .w_full()
             .gap_4()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(caption(
-                        format!(
-                            "{}  ·  {}",
-                            format_date(case.period.start),
-                            case.party_names()
-                        ),
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Button::new("edit-case").outline().label("Sửa").on_click(
-                                cx.listener(move |shell, _, window, cx| {
-                                    shell.open(super::navigation::Child::EditCase(id), window, cx)
-                                }),
-                            ))
-                            .child(Button::new("delete-case").danger().label("Xóa").on_click(
-                                cx.listener(move |shell, _, window, cx| {
-                                    shell.confirm_delete_case(id, window, cx)
-                                }),
-                            )),
-                    ),
-            )
+            .child(h_flex().justify_between().gap_2().child(caption(
+                format!(
+                    "{}  ·  {}",
+                    format_date(case.period.start),
+                    case.party_names()
+                ),
+                cx,
+            )))
             .child(tabs)
             .child(content)
             .into_any_element()
+    }
+
+    pub(super) fn case_commands(&self, id: Id, cx: &Context<Self>) -> Option<AnyElement> {
+        self.ledger.case(id)?;
+        Some(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(Button::new("edit-case").label("Sửa").on_click(cx.listener(
+                    move |shell, _, window, cx| {
+                        shell.open(super::navigation::Child::EditCase(id), window, cx);
+                    },
+                )))
+                .child(
+                    Button::new("delete-case")
+                        .outline()
+                        .label("Xóa")
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.confirm_delete_case(id, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_documents(&self, case: &Case, cx: &Context<Self>) -> AnyElement {
@@ -285,7 +290,7 @@ impl Shell {
             error: None,
         });
         let owner = cx.weak_entity();
-        window.open_sheet(cx, move |sheet, _, cx| {
+        window.open_sheet(cx, move |sheet, window, cx| {
             let Some(entity) = owner.upgrade() else {
                 return sheet;
             };
@@ -333,7 +338,11 @@ impl Shell {
                 });
             sheet
                 .title("Thêm tài liệu hồ sơ")
-                .size(rems(28.0))
+                .size(
+                    (window.viewport_size().width - cx.theme().font_size)
+                        .min(cx.theme().font_size * 28.0)
+                        .max(cx.theme().font_size),
+                )
                 .child(body)
                 .footer(
                     h_flex()
@@ -341,6 +350,7 @@ impl Shell {
                         .gap_2()
                         .child(
                             Button::new("close-document")
+                                .outline()
                                 .label("Đóng")
                                 .disabled(draft.busy)
                                 .on_click(|_, window, cx| window.close_sheet(cx)),

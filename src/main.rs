@@ -10,7 +10,7 @@ use so_xu_phat::{build_view_with_store, init, store::LocalStore, window_options}
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(so_xu_phat::assets::LedgerAssets)
         .run(move |cx| {
             init(cx);
             let mut settings = AppSettings::load();
