@@ -410,7 +410,6 @@ impl Shell {
                             shell.open(Child::Case(id, CaseTab::Overview), window, cx)
                         }))
                         .into_any_element(),
-                    text_cell(case.code.clone()),
                     text_cell(case.period.display()),
                     text_cell(case.sector.clone()),
                     text_cell(case.outcome.label()),

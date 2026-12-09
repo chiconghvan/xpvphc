@@ -200,6 +200,7 @@ fn records_can_start_with_an_accent_insensitive_subject_search(cx: &mut TestAppC
 fn case_and_subject_profiles_expose_edit_and_delete_commands(cx: &mut TestAppContext) {
     let ledger = so_xu_phat::demo::ledger();
     let case_id = ledger.cases[0].id;
+    let subject_id = ledger.cases[0].parties[0].id;
     let (window, shell) = open_shell(cx, ledger, 1440.0);
 
     cx.update_window(window.into(), |_, window, cx| {
@@ -216,6 +217,20 @@ fn case_and_subject_profiles_expose_edit_and_delete_commands(cx: &mut TestAppCon
         assert!(window.has_active_dialog(cx));
         window.press("escape", cx);
         assert!(!window.has_active_dialog(cx));
+
+        window.click("open-case", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(case_id, CaseTab::Overview))
+        );
+        window.click(format!("case-party-{subject_id}"), cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Subject(subject_id))
+        );
+        window.render_frame(cx);
+        assert!(window.find(format!("related-{}", case_id)).visible());
+        window.press("escape", cx);
 
         let subject_page = window
             .within("sidebar")

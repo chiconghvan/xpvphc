@@ -131,7 +131,7 @@ pub fn small_table(
                 TableRow::new().children(std::iter::once(ordinal).chain(cells).enumerate().map(
                     |(index, cell)| {
                         let cell = TableCell::new().child(cell);
-                        if index == 0 || headers[index - 1].1 {
+                        if index == 0 || headers.get(index - 1).is_some_and(|header| header.1) {
                             cell.text_right()
                         } else {
                             cell

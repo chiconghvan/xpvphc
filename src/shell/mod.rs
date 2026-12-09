@@ -33,7 +33,6 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt, Window, div, px, rems,
 };
 use navigation::{CaseTab, Child, Navigation, Page};
-use std::collections::HashSet;
 use table::{Header, LedgerTable, Row};
 use widgets::{caption, details, placeholder, scene_header};
 
@@ -83,6 +82,10 @@ fn workspace_width(width: Pixels, rem: Pixels) -> Pixels {
     (width - reserved).max(px(0.0))
 }
 
+fn sidebar_panel_width(state: &ResizableState, rem: Pixels) -> Pixels {
+    state.sizes().first().copied().unwrap_or(rem * 14.0)
+}
+
 fn preview_max_width(workspace: Pixels, rem: Pixels) -> Pixels {
     (workspace - rem * (LIST_MIN_REM + 1.0)).min(rem * 28.0)
 }
@@ -114,6 +117,7 @@ pub struct Shell {
     subject_preview_open: bool,
     case_panes: Entity<ResizableState>,
     subject_panes: Entity<ResizableState>,
+    sidebar_panes: Entity<ResizableState>,
     cases: Lookup,
     subjects: Lookup,
     measures: Lookup,
@@ -229,6 +233,7 @@ impl Shell {
             subject_preview_open: docked && !ledger.subjects.is_empty(),
             case_panes: cx.new(|_| ResizableState::default()),
             subject_panes: cx.new(|_| ResizableState::default()),
+            sidebar_panes: cx.new(|_| ResizableState::default()),
             ledger,
             local_store,
             settings,
@@ -686,7 +691,8 @@ impl Shell {
                 }))
         };
         Sidebar::new("sidebar")
-            .w_56()
+            .w_full()
+            .min_w_0()
             .h_full()
             .flex_none()
             .collapsed(compact)
@@ -1138,34 +1144,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn case_summary(&self, cx: &Context<Self>) -> impl IntoElement {
-        let total = self.ledger.cases.iter().map(|case| case.fine()).sum();
-        let parties = self
-            .ledger
-            .cases
-            .iter()
-            .flat_map(|case| case.parties.iter().map(|party| party.id))
-            .collect::<HashSet<_>>()
-            .len();
-        let decisions = self
-            .ledger
-            .cases
-            .iter()
-            .filter(|case| case.decision().is_some())
-            .count();
-        h_flex()
-            .gap_x_4()
-            .gap_y_1()
-            .flex_wrap()
-            .flex_shrink_0()
-            .children([
-                caption(format!("{} vụ việc", self.ledger.cases.len()), cx),
-                caption(format!("{parties} đối tượng"), cx),
-                caption(format!("{decisions} quyết định"), cx),
-                caption(format!("{} ₫ tiền phạt", money(total)), cx),
-            ])
-    }
-
     fn show_subject_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_subject.is_some() {
             self.subject_preview_open = true;
@@ -1188,7 +1166,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn root_page(&self, width: Pixels, short: bool, cx: &Context<Self>) -> AnyElement {
+    fn root_page(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
         let page = self.navigation.page();
         if page == Page::Settings {
             return self.render_settings(cx);
@@ -1240,9 +1218,6 @@ impl Shell {
                 },
             )
             .child(header)
-            .when(page == Page::Cases && !short, |view| {
-                view.child(self.case_summary(cx))
-            })
             .child(self.lookup_toolbar(page, width < cx.theme().font_size * 26.0, cx))
             .child(self.lookup_workspace(page, width, cx))
             .into_any_element()
@@ -1305,13 +1280,70 @@ impl Render for Shell {
         let rem = cx.theme().font_size;
         let compact_sidebar = compact_sidebar(viewport.width, rem);
         let short = viewport.height < rem * 31.0;
-        let width = workspace_width(viewport.width, rem);
+        let sidebar_width = sidebar_panel_width(self.sidebar_panes.read(cx), rem);
+        let width = if compact_sidebar {
+            workspace_width(viewport.width, rem)
+        } else {
+            (viewport.width - sidebar_width - rem * 2.0).max(px(0.0))
+        };
         let title = self.navigation.child().map_or(page.label(), Child::label);
         let content = match self.navigation.child() {
             Some(child) => self.child_page(child, width, cx).into_any_element(),
-            None => self.root_page(width, short, cx),
+            None => self.root_page(width, cx),
         };
-        let sidebar = self.sidebar(compact_sidebar, window, cx);
+        let sidebar = self.sidebar(compact_sidebar, window, cx).into_any_element();
+        let workspace = div().id("workspace").flex_1().min_w_0().h_full().child(
+            v_flex()
+                .id("page-content")
+                .test_support()
+                .aria_label(title)
+                .track_focus(&self.content_focus)
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .when(compact_sidebar, |page| page.p_2())
+                .when(!compact_sidebar, |page| page.p_4())
+                .when(short, |page| page.py_2())
+                .gap_2()
+                .when_some(self.banner.clone(), |this, banner| {
+                    this.child(gpui_kit::component::alert::Alert::error(
+                        "route-error",
+                        banner,
+                    ))
+                })
+                .child(content),
+        );
+        let main_regions = if compact_sidebar {
+            h_flex()
+                .items_stretch()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(sidebar)
+                .child(workspace)
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .child(
+                    h_resizable("shell-panes")
+                        .with_state(&self.sidebar_panes)
+                        .child(
+                            resizable_panel()
+                                .size(rem * 14.0)
+                                .size_range(rem * 11.0..rem * 18.0)
+                                .fixed()
+                                .child(sidebar),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(rem * 32.0..Pixels::MAX)
+                                .child(workspace),
+                        ),
+                )
+                .into_any_element()
+        };
         let local_time =
             Utc::now().with_timezone(&FixedOffset::east_opt(7 * 3600).expect("valid offset"));
         v_flex()
@@ -1321,38 +1353,7 @@ impl Render for Shell {
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.back(window, cx)))
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(sidebar)
-                    .child(
-                        div().id("workspace").flex_1().min_w_0().h_full().child(
-                            v_flex()
-                                .id("page-content")
-                                .test_support()
-                                .aria_label(title)
-                                .track_focus(&self.content_focus)
-                                .size_full()
-                                .min_h_0()
-                                .min_w_0()
-                                .when(compact_sidebar, |page| page.p_2())
-                                .when(!compact_sidebar, |page| page.p_4())
-                                .when(short, |page| page.py_2())
-                                .gap_2()
-                                .when_some(self.banner.clone(), |this, banner| {
-                                    this.child(gpui_kit::component::alert::Alert::error(
-                                        "route-error",
-                                        banner,
-                                    ))
-                                })
-                                .child(content),
-                        ),
-                    ),
-            )
+            .child(main_regions)
             .when(!short, |shell| {
                 shell.child(
                     StatusBar::new()
