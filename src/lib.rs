@@ -52,6 +52,29 @@ pub fn init(cx: &mut App) {
 }
 
 pub fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
+    window_options_with_size(width, height, None, cx)
+}
+
+pub fn window_options_with_size(
+    width: f32,
+    height: f32,
+    saved_size: Option<[f32; 2]>,
+    cx: &App,
+) -> WindowOptions {
+    let requested = saved_size
+        .filter(|size| {
+            size[0].is_finite() && size[1].is_finite() && size[0] >= 320.0 && size[1] >= 240.0
+        })
+        .unwrap_or([width, height]);
+    let default_size = size(px(width), px(height));
+    let display_size = cx
+        .primary_display()
+        .map(|display| display.visible_bounds().size)
+        .unwrap_or(default_size);
+    let restored_size = size(
+        px(requested[0].clamp(320.0, display_size.width.as_f32().max(320.0))),
+        px(requested[1].clamp(240.0, display_size.height.as_f32().max(240.0))),
+    );
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Quản lý XP VPHC".into()),
@@ -59,7 +82,7 @@ pub fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(width), px(height)),
+            restored_size,
             cx,
         ))),
         app_id: Some("vn.quanlyxp.vphc.desktop".into()),

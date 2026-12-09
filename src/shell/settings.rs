@@ -23,6 +23,8 @@ pub struct AppSettings {
     pub active_database_file: Option<PathBuf>,
     pub sectors: Vec<String>,
     pub dark_theme: bool,
+    #[serde(default)]
+    pub window_size: Option<[f32; 2]>,
 }
 
 impl Default for AppSettings {
@@ -35,7 +37,24 @@ impl Default for AppSettings {
             active_database_file: None,
             sectors: SECTORS.iter().map(|value| (*value).to_owned()).collect(),
             dark_theme: false,
+            window_size: None,
         }
+    }
+}
+
+impl AppSettings {
+    pub(super) fn remember_window_size(&mut self, width: f32, height: f32) -> bool {
+        if !width.is_finite() || !height.is_finite() || width < 320.0 || height < 240.0 {
+            return false;
+        }
+
+        let size = [width, height];
+        if self.window_size == Some(size) {
+            return false;
+        }
+
+        self.window_size = Some(size);
+        true
     }
 }
 

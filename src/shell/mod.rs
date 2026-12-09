@@ -322,7 +322,17 @@ impl Shell {
             ));
         }
         self.subscriptions
-            .push(cx.observe_window_bounds(window, |_, _, cx| cx.notify()));
+            .push(cx.observe_window_bounds(window, |shell, window, cx| {
+                if let gpui_kit::WindowBounds::Windowed(bounds) = window.window_bounds()
+                    && shell.settings.remember_window_size(
+                        bounds.size.width.as_f32(),
+                        bounds.size.height.as_f32(),
+                    )
+                {
+                    let _ = shell.settings.save();
+                }
+                cx.notify();
+            }));
     }
 
     fn lookup(&self, page: Page) -> &Lookup {
