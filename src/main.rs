@@ -6,11 +6,11 @@
 use gpui_kit::TaskExt;
 use gpui_kit::component::ThemeMode;
 use so_xu_phat::shell::{settings::AppSettings, theme};
-use so_xu_phat::{build_view_with_store, init, store::LocalStore, window_options};
+use so_xu_phat::{build_view_with_store, init, store::LocalStore, window_options_with_size};
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(so_xu_phat::assets::LedgerAssets)
         .run(move |cx| {
             init(cx);
             let mut settings = AppSettings::load();
@@ -34,7 +34,7 @@ fn main() {
                 }
             })
             .detach();
-            let options = window_options(1440.0, 900.0, cx);
+            let options = window_options_with_size(1440.0, 900.0, settings.window_size, cx);
             gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.activate(true);
                 build_view_with_store(ledger.clone(), store.clone(), settings.clone(), window, cx)

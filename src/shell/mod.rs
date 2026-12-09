@@ -10,7 +10,7 @@ pub(crate) mod widgets;
 
 use crate::domain::{Id, Ledger, MeasureGroup, lookup_key, money};
 use crate::store::LocalStore;
-use crate::{GoBack, HideCasePreview, OpenSelectedCase, ShowCasePreview};
+use crate::{GoBack, HideLookupPreview, OpenSelectedRecord, ShowLookupPreview};
 use chrono::{FixedOffset, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -35,10 +35,9 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt, Window, div, px, rems,
 };
 use navigation::{CaseTab, Child, Navigation, Page};
-use std::collections::HashSet;
 use std::rc::Rc;
 use table::{Header, LedgerTable, Row};
-use widgets::{caption, details, heading, metric, placeholder};
+use widgets::{caption, details, heading, placeholder};
 
 const CASE_COLS: &[Header] = &[
     Header("ordinal", "STT", 4.0, true),
@@ -68,6 +67,26 @@ const MEASURE_COLS: &[Header] = &[
     Header("measure", "Biện pháp", 20.0, false),
     Header("group", "Nhóm", 12.0, false),
 ];
+
+const ICON_RAIL_WIDTH: Pixels = px(48.0);
+const PREVIEW_MIN_REM: f32 = 17.0;
+
+fn compact_sidebar(width: Pixels, rem: Pixels) -> bool {
+    width < rem * 47.0
+}
+
+fn workspace_width(width: Pixels, rem: Pixels) -> Pixels {
+    let reserved = if compact_sidebar(width, rem) {
+        ICON_RAIL_WIDTH + rem
+    } else {
+        rem * 16.0
+    };
+    (width - reserved).max(px(0.0))
+}
+
+fn preview_max_width(workspace: Pixels, rem: Pixels) -> Pixels {
+    (workspace - rem * 28.0).min(rem * 28.0)
+}
 
 type SelectEntity = Entity<SelectState<Vec<SharedString>>>;
 
@@ -187,6 +206,7 @@ pub struct Shell {
     ledger: Ledger,
     local_store: Option<LocalStore>,
     settings: settings::AppSettings,
+    settings_tab: usize,
     sector_input: Entity<InputState>,
     new_sector_input: Entity<InputState>,
     editing_sector: Option<usize>,
@@ -202,6 +222,7 @@ pub struct Shell {
     subject_preview_open: bool,
     case_panes: Entity<ResizableState>,
     subject_panes: Entity<ResizableState>,
+    sidebar_panes: Entity<ResizableState>,
     cases: Lookup,
     subjects: Lookup,
     measures: Lookup,
@@ -350,13 +371,15 @@ impl Shell {
         let mut shell = Self {
             selected_case: ledger.cases.first().map(|case| case.id),
             selected_subject: ledger.subjects.first().map(|subject| subject.id),
-            case_preview_open: true,
-            subject_preview_open: true,
+            case_preview_open: !ledger.cases.is_empty(),
+            subject_preview_open: !ledger.subjects.is_empty(),
             case_panes: cx.new(|_| ResizableState::default()),
             subject_panes: cx.new(|_| ResizableState::default()),
+            sidebar_panes: cx.new(|_| ResizableState::default()),
             ledger,
             local_store,
             settings,
+            settings_tab: 0,
             sector_input,
             new_sector_input,
             editing_sector: None,
@@ -458,6 +481,18 @@ impl Shell {
                 }
             },
         ));
+        self.subscriptions
+            .push(cx.observe_window_bounds(window, |shell, window, cx| {
+                if let gpui_kit::WindowBounds::Windowed(bounds) = window.window_bounds()
+                    && shell.settings.remember_window_size(
+                        bounds.size.width.as_f32(),
+                        bounds.size.height.as_f32(),
+                    )
+                {
+                    let _ = shell.settings.save();
+                }
+                cx.notify();
+            }));
     }
 
     fn lookup(&self, page: Page) -> &Lookup {
@@ -784,12 +819,13 @@ impl Shell {
         self.selected_case
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
         let items = Page::ALL.into_iter().map(|page| {
             SidebarMenuItem::new(page.label())
                 .id(page.id())
                 .icon(page.icon())
                 .active(page == self.navigation.page())
+                .collapsed(compact)
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.navigation.select(page);
                     shell.back_focus.clear();
@@ -801,26 +837,32 @@ impl Shell {
                 }))
         });
         Sidebar::new("sidebar")
-            .w_56()
+            .w_full()
+            .min_w_0()
             .h_full()
             .flex_none()
-            .header(
-                SidebarHeader::new().child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Quản lý XP VPHC"),
-                        )
-                        .child(caption(format!("v{}", env!("CARGO_PKG_VERSION")), cx)),
-                ),
-            )
+            .collapsed(compact)
+            .when(!compact, |sidebar| {
+                sidebar.header(
+                    SidebarHeader::new().child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Quản lý XP VPHC"),
+                            )
+                            .child(caption(format!("v{}", env!("CARGO_PKG_VERSION")), cx)),
+                    ),
+                )
+            })
             .child(SidebarMenu::new().children(items))
             .footer(
                 SidebarFooter::new().child(
                     Button::new(Page::Settings.id())
-                        .label(Page::Settings.label())
+                        .label(if compact { "" } else { Page::Settings.label() })
+                        .accessibility_label(Page::Settings.label())
+                        .tooltip(Page::Settings.label())
                         .icon(Page::Settings.icon())
                         .on_click(cx.listener(|shell, _, _, cx| {
                             shell.navigation.select(Page::Settings);
@@ -920,12 +962,12 @@ impl Shell {
                     .when(page == Page::Cases, |table| {
                         table
                             .key_context("CaseLookup")
-                            .on_action(cx.listener(|shell, _: &OpenSelectedCase, window, cx| {
+                            .on_action(cx.listener(|shell, _: &OpenSelectedRecord, window, cx| {
                                 if let Some(id) = shell.selected_case {
                                     shell.open(Child::Case(id, CaseTab::Overview), window, cx);
                                 }
                             }))
-                            .on_action(cx.listener(|shell, _: &ShowCasePreview, window, cx| {
+                            .on_action(cx.listener(|shell, _: &ShowLookupPreview, window, cx| {
                                 shell.show_case_preview(window, cx);
                             }))
                     })
@@ -1194,57 +1236,7 @@ impl Shell {
             )
     }
 
-    fn cases_page(&self, cx: &Context<Self>) -> impl IntoElement {
-        let active_cases = self
-            .ledger
-            .cases
-            .iter()
-            .filter(|case| !case.trashed)
-            .collect::<Vec<_>>();
-        let total = active_cases.iter().map(|case| case.fine()).sum();
-        let parties = self
-            .ledger
-            .cases
-            .iter()
-            .filter(|case| !case.trashed)
-            .flat_map(|case| case.parties.iter().map(|party| party.id))
-            .collect::<HashSet<_>>()
-            .len();
-        let decisions = self
-            .ledger
-            .cases
-            .iter()
-            .filter(|case| !case.trashed && case.decision().is_some())
-            .count();
-        let summary = h_flex()
-            .gap_3()
-            .w_full()
-            .items_stretch()
-            .child(metric(
-                "total-cases",
-                "Vụ việc đã ghi sổ",
-                active_cases.len().to_string(),
-                cx,
-            ))
-            .child(metric(
-                "total-subjects",
-                "Đối tượng trong sổ",
-                parties.to_string(),
-                cx,
-            ))
-            .child(metric(
-                "total-decisions",
-                "Quyết định xử phạt",
-                decisions.to_string(),
-                cx,
-            ))
-            .child(metric(
-                "total-fine",
-                "Tiền phạt theo quyết định",
-                format!("{} ₫", money(total)),
-                cx,
-            ));
-        let rem = cx.theme().font_size;
+    fn cases_page(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_3()
             .w_full()
@@ -1252,7 +1244,7 @@ impl Shell {
             .min_h_0()
             .when(self.case_preview_open, |el| {
                 el.key_context("CasePreviewOpen").on_action(cx.listener(
-                    |shell, _: &HideCasePreview, window, cx| {
+                    |shell, _: &HideLookupPreview, window, cx| {
                         shell.hide_case_preview(window, cx);
                     },
                 ))
@@ -1277,61 +1269,78 @@ impl Shell {
                             })),
                     ),
             )
-            .child(summary)
             .child(gpui_kit::component::separator::Separator::horizontal())
             .child(self.lookup_toolbar(Page::Cases, cx))
-            .child(
-                div().flex_1().min_h_0().min_w_0().child(
-                    h_resizable("case-panes")
-                        .with_state(&self.case_panes)
-                        .child(
-                            resizable_panel().size_range(rem * 27.0..Pixels::MAX).child(
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .when(self.case_preview_open, |pane| pane.pr_2())
-                                    .child(self.lookup_results(
-                                        Page::Cases,
-                                        "Danh sách vụ việc",
-                                        cx,
-                                    )),
-                            ),
-                        )
-                        .child(
-                            resizable_panel()
-                                .visible(self.case_preview_open)
-                                .size(rem * 21.0)
-                                .size_range(rem * 17.0..rem * 28.0)
-                                .fixed()
-                                .child(self.case_preview(cx)),
-                        ),
-                ),
-            )
+            .child(self.lookup_workspace(Page::Cases, width, cx))
     }
 
-    fn subjects_workspace(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn lookup_workspace(&self, page: Page, width: Pixels, cx: &Context<Self>) -> AnyElement {
+        let title = match page {
+            Page::Cases => "Danh sách vụ việc",
+            Page::Subjects => "Danh sách đối tượng",
+            _ => "Biện pháp theo quyết định",
+        };
+        let list = self.lookup_results(page, title, cx);
+        let (open, panes, preview) = match page {
+            Page::Cases => (
+                self.case_preview_open,
+                &self.case_panes,
+                self.case_preview(cx).into_any_element(),
+            ),
+            Page::Subjects => (
+                self.subject_preview_open,
+                &self.subject_panes,
+                self.subject_preview(cx),
+            ),
+            _ => return list.into_any_element(),
+        };
         let rem = cx.theme().font_size;
-        div().flex_1().min_w_0().min_h_0().child(
-            h_resizable("subject-panes")
-                .with_state(&self.subject_panes)
-                .child(
-                    resizable_panel().size_range(rem * 27.0..Pixels::MAX).child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .when(self.subject_preview_open, |pane| pane.pr_2())
-                            .child(self.lookup_results(Page::Subjects, "Danh sách đối tượng", cx)),
+        let preview_max = preview_max_width(width, rem);
+        let docked = preview_max >= rem * PREVIEW_MIN_REM;
+        let workspace = div()
+            .id("lookup-workspace")
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0();
+        let workspace = if docked {
+            workspace.child(
+                h_resizable(format!("{}-panes", page.id()))
+                    .with_state(panes)
+                    .child(
+                        resizable_panel()
+                            .size_range(rem * 27.0..Pixels::MAX)
+                            .child(div().size_full().flex().child(list)),
+                    )
+                    .child(
+                        resizable_panel()
+                            .visible(open)
+                            .size((rem * 21.0).min(preview_max))
+                            .size_range(rem * PREVIEW_MIN_REM..preview_max)
+                            .fixed()
+                            .child(preview),
                     ),
+            )
+        } else {
+            workspace.child(list).when(open, |workspace| {
+                workspace.child(
+                    div()
+                        .id("compact-preview")
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w((width * 0.9).min(rem * 24.0))
+                        .bg(cx.theme().background)
+                        .border_l_1()
+                        .border_color(cx.theme().border)
+                        .occlude()
+                        .child(preview),
                 )
-                .child(
-                    resizable_panel()
-                        .visible(self.subject_preview_open)
-                        .size(rem * 21.0)
-                        .size_range(rem * 17.0..rem * 28.0)
-                        .fixed()
-                        .child(self.subject_preview(cx)),
-                ),
-        )
+            })
+        };
+        workspace.into_any_element()
     }
 
     fn show_subject_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1356,9 +1365,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn root_page(&self, cx: &Context<Self>) -> AnyElement {
+    fn root_page(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
         match self.navigation.page() {
-            Page::Cases => self.cases_page(cx).into_any_element(),
+            Page::Cases => self.cases_page(width, cx).into_any_element(),
             Page::Subjects => v_flex()
                 .gap_4()
                 .flex_1()
@@ -1383,7 +1392,7 @@ impl Shell {
                                 })),
                         ),
                 )
-                .child(self.subjects_workspace(cx))
+                .child(self.lookup_workspace(Page::Subjects, width, cx))
                 .into_any_element(),
             Page::Measures => v_flex()
                 .gap_4()
@@ -2044,7 +2053,12 @@ impl Shell {
         .detach();
     }
 
-    fn child_page(&self, child: Child, cx: &Context<Self>) -> impl IntoElement {
+    fn child_page(&self, child: Child, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let columns = if width < cx.theme().font_size * 37.0 {
+            1
+        } else {
+            2
+        };
         v_flex()
             .gap_4()
             .w_full()
@@ -2059,8 +2073,10 @@ impl Shell {
             .child(heading(child.label(), "", cx))
             .when_some(
                 match child {
-                    Child::Record | Child::EditCase(_) => Some(self.render_record(cx)),
-                    Child::AddSubject | Child::EditSubject(_) => Some(self.render_add_subject(cx)),
+                    Child::Record | Child::EditCase(_) => Some(self.render_record(columns, cx)),
+                    Child::AddSubject | Child::EditSubject(_) => {
+                        Some(self.render_add_subject(columns, cx))
+                    }
                     Child::Subject(id) => Some(self.render_subject(id, cx)),
                     Child::Case(id, tab) => Some(self.render_case_detail(id, tab, cx)),
                 },
@@ -2070,14 +2086,81 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.navigation.page();
-        let table_workspace = self.navigation.child().is_none()
-            && matches!(page, Page::Cases | Page::Subjects | Page::Measures);
+        let viewport = window.viewport_size();
+        let rem = cx.theme().font_size;
+        let compact = compact_sidebar(viewport.width, rem);
+        let short = viewport.height < rem * 31.0;
+        let sidebar_width = self
+            .sidebar_panes
+            .read(cx)
+            .sizes()
+            .first()
+            .copied()
+            .unwrap_or(rem * 14.0);
+        let width = if compact {
+            workspace_width(viewport.width, rem)
+        } else {
+            (viewport.width - sidebar_width - rem * 2.0).max(px(0.0))
+        };
         let title = self.navigation.child().map_or(page.label(), Child::label);
         let content = match self.navigation.child() {
-            Some(child) => self.child_page(child, cx).into_any_element(),
-            None => self.root_page(cx),
+            Some(child) => self.child_page(child, width, cx).into_any_element(),
+            None => self.root_page(width, cx),
+        };
+        let sidebar = self.sidebar(compact, cx).into_any_element();
+        let workspace = div().id("workspace").flex_1().min_w_0().h_full().child(
+            v_flex()
+                .id("page-content")
+                .test_support()
+                .aria_label(title)
+                .track_focus(&self.content_focus)
+                .size_full()
+                .min_h_0()
+                .min_w_0()
+                .when(compact, |page| page.p_2())
+                .when(!compact, |page| page.p_4())
+                .when(short, |page| page.py_2())
+                .gap_2()
+                .when_some(self.banner.clone(), |this, banner| {
+                    this.child(gpui_kit::component::alert::Alert::error(
+                        "route-error",
+                        banner,
+                    ))
+                })
+                .child(content),
+        );
+        let main_regions = if compact {
+            h_flex()
+                .items_stretch()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(sidebar)
+                .child(workspace)
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .child(
+                    h_resizable("shell-panes")
+                        .with_state(&self.sidebar_panes)
+                        .child(
+                            resizable_panel()
+                                .size(rem * 14.0)
+                                .size_range(rem * 11.0..rem * 18.0)
+                                .fixed()
+                                .child(sidebar),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(rem * 32.0..Pixels::MAX)
+                                .child(workspace),
+                        ),
+                )
+                .into_any_element()
         };
         let local_time =
             Utc::now().with_timezone(&FixedOffset::east_opt(7 * 3600).expect("valid offset"));
@@ -2088,60 +2171,23 @@ impl Render for Shell {
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.back(window, cx)))
-            .child(
-                h_flex()
-                    .items_stretch()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(self.sidebar(cx))
-                    .child(
-                        div()
-                            .id("page-scroll")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .when(!table_workspace, |el| {
-                                el.overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .vertical_scrollbar(&self.scroll)
-                            })
-                            .child(
-                                v_flex()
-                                    .id("page-content")
-                                    .test_support()
-                                    .aria_label(title)
-                                    .track_focus(&self.content_focus)
-                                    .w_full()
-                                    .min_w_0()
-                                    .when(table_workspace, |el| el.h_full().min_h_0())
-                                    .p_4()
-                                    .gap_3()
-                                    .when_some(self.banner.clone(), |this, banner| {
-                                        this.child(gpui_kit::component::alert::Alert::error(
-                                            "route-error",
-                                            banner,
-                                        ))
-                                    })
-                                    .child(content),
-                            ),
-                    ),
-            )
-            .child(
-                StatusBar::new()
-                    .flex_none()
-                    .left(
-                        div()
-                            .id("data-mode")
-                            .test_support()
-                            .aria_label("Cơ sở dữ liệu cục bộ")
-                            .child("Cơ sở dữ liệu cục bộ"),
-                    )
-                    .right(caption(
-                        format!("Ngoại tuyến  ·  {}", local_time.format("%d/%m/%Y")),
-                        cx,
-                    )),
-            )
+            .child(main_regions)
+            .when(!short, |shell| {
+                shell.child(
+                    StatusBar::new()
+                        .flex_none()
+                        .left(
+                            div()
+                                .id("data-mode")
+                                .test_support()
+                                .aria_label("Cơ sở dữ liệu cục bộ")
+                                .child("Cơ sở dữ liệu cục bộ"),
+                        )
+                        .right(caption(
+                            format!("Ngoại tuyến  ·  {}", local_time.format("%d/%m/%Y")),
+                            cx,
+                        )),
+                )
+            })
     }
 }

@@ -547,7 +547,7 @@ impl RecordDraft {
 }
 
 impl Shell {
-    pub(super) fn render_record(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_record(&self, columns: usize, cx: &Context<Self>) -> AnyElement {
         let draft = self
             .record
             .as_ref()
@@ -561,7 +561,7 @@ impl Shell {
             );
         let content = match draft.step {
             0 => self.record_select(draft, cx),
-            1 => self.record_fields(draft, cx),
+            1 => self.record_fields(draft, columns, cx),
             _ => self.record_review(draft, cx),
         };
         v_flex()
@@ -680,7 +680,7 @@ impl Shell {
         .into_any_element()
     }
 
-    fn record_fields(&self, draft: &RecordDraft, cx: &Context<Self>) -> AnyElement {
+    fn record_fields(&self, draft: &RecordDraft, columns: usize, cx: &Context<Self>) -> AnyElement {
         let fields = &draft.fields;
         let minutes = v_flex()
             .gap_3()
@@ -704,12 +704,12 @@ impl Shell {
                         "minutes-location",
                         "minutes-violation-location",
                     ],
-                    2,
+                    columns,
                     &draft.errors,
                 ))
             });
         let dates = Form::vertical()
-            .columns(2)
+            .columns(columns)
             .child(fields.field(
                 "violation-date",
                 if draft.range {
@@ -717,15 +717,15 @@ impl Shell {
                 } else {
                     None
                 },
-                2,
+                columns,
                 &draft.errors,
             ))
             .when(draft.range, |form| {
-                form.child(fields.field("violation-end", None, 2, &draft.errors))
+                form.child(fields.field("violation-end", None, columns, &draft.errors))
             });
         let common = v_flex()
             .gap_3()
-            .child(fields.grid(["case-name", "outcome", "sector"], 2, &draft.errors))
+            .child(fields.grid(["case-name", "outcome", "sector"], columns, &draft.errors))
             .child(
                 Checkbox::new("violation-range")
                     .label("Nhập khoảng thời gian")
@@ -740,7 +740,7 @@ impl Shell {
             .child(dates)
             .child(fields.grid(
                 ["violation-location", "unit", "detection-source"],
-                2,
+                columns,
                 &draft.errors,
             ));
         let decision = if draft.has_decision(cx) {
@@ -770,11 +770,11 @@ impl Shell {
                 "circumstances",
                 "notes",
             ]);
-            fields.grid(keys, 2, &draft.errors)
+            fields.grid(keys, columns, &draft.errors)
         } else {
             fields.grid(
                 ["outcome-reference", "outcome-basis", "notes"],
-                2,
+                columns,
                 &draft.errors,
             )
         };

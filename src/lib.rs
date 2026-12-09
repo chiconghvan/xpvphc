@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod demo;
 pub mod domain;
 pub mod shell;
@@ -15,9 +16,9 @@ gpui_kit::actions!(
     [
         GoBack,
         Quit,
-        OpenSelectedCase,
-        ShowCasePreview,
-        HideCasePreview
+        OpenSelectedRecord,
+        ShowLookupPreview,
+        HideLookupPreview
     ]
 );
 
@@ -26,12 +27,23 @@ pub fn init(cx: &mut App) {
     shell::theme::apply(ThemeMode::Light, cx);
     cx.bind_keys([
         KeyBinding::new("escape", GoBack, Some("LedgerShell")),
-        KeyBinding::new("enter", OpenSelectedCase, Some("CaseLookup > DataTable")),
-        KeyBinding::new("space", ShowCasePreview, Some("CaseLookup > DataTable")),
+        KeyBinding::new(
+            "enter",
+            OpenSelectedRecord,
+            Some("LedgerLookup > DataTable"),
+        ),
+        KeyBinding::new("space", ShowLookupPreview, Some("LedgerLookup > DataTable")),
+        KeyBinding::new("enter", OpenSelectedRecord, Some("CaseLookup > DataTable")),
+        KeyBinding::new("space", ShowLookupPreview, Some("CaseLookup > DataTable")),
         KeyBinding::new(
             "escape",
-            HideCasePreview,
-            Some("CasePreviewOpen || (CasePreviewOpen > DataTable)"),
+            HideLookupPreview,
+            Some("LookupPreviewOpen || (LookupPreviewOpen > LedgerLookup) || (LookupPreviewOpen > LedgerLookup > DataTable)"),
+        ),
+        KeyBinding::new(
+            "escape",
+            HideLookupPreview,
+            Some("CasePreviewOpen > CaseLookup > DataTable"),
         ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
@@ -47,6 +59,29 @@ pub fn init(cx: &mut App) {
 }
 
 pub fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
+    window_options_with_size(width, height, None, cx)
+}
+
+pub fn window_options_with_size(
+    width: f32,
+    height: f32,
+    saved_size: Option<[f32; 2]>,
+    cx: &App,
+) -> WindowOptions {
+    let requested = saved_size
+        .filter(|size| {
+            size[0].is_finite() && size[1].is_finite() && size[0] >= 320.0 && size[1] >= 240.0
+        })
+        .unwrap_or([width, height]);
+    let default_size = size(px(width), px(height));
+    let display_size = cx
+        .primary_display()
+        .map(|display| display.visible_bounds().size)
+        .unwrap_or(default_size);
+    let restored_size = size(
+        px(requested[0].clamp(320.0, display_size.width.as_f32().max(320.0))),
+        px(requested[1].clamp(240.0, display_size.height.as_f32().max(240.0))),
+    );
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Quản lý XP VPHC".into()),
@@ -54,13 +89,9 @@ pub fn window_options(width: f32, height: f32, cx: &App) -> WindowOptions {
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(width), px(height)),
+            restored_size,
             cx,
         ))),
-        window_min_size: Some(size(
-            px(shell::theme::MIN_WIDTH),
-            px(shell::theme::MIN_HEIGHT),
-        )),
         app_id: Some("vn.quanlyxp.vphc.desktop".into()),
         ..WindowOptions::default()
     }

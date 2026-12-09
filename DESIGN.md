@@ -11,10 +11,13 @@ Quản lý XP VPHC dùng GPUI Kit 0.13.0 với theme sáng và tối mặc đị
 
 ## Bố cục và trạng thái
 
-- Kích thước cửa sổ mặc định 1440 × 900, tối thiểu 1024 × 720 logical px. Sổ vụ việc giữ danh sách tối thiểu 27 rem. Ngăn xem nhanh mặc định 21 rem và kéo trong khoảng 17–28 rem. Tiêu đề ngăn luôn ở phía trên phần cuộn, cùng mức với đầu bảng.
+- Cửa sổ mặc định 1440 × 900 logical px, khôi phục kích thước cửa sổ gần nhất và dùng giới hạn tối thiểu an toàn 320 × 240 logical px. Ngưỡng bố cục theo thang rem của Kit; dưới 31 rem chiều cao, thanh trạng thái được ẩn.
+- Sidebar mặc định 14 rem, kéo trong khoảng 11–18 rem. Dưới 47 rem chiều rộng cửa sổ, Sidebar thu về rail icon 48 logical px. Biểu mẫu đổi từ hai cột thành một dưới 37 rem vùng làm việc.
+- Sổ vụ việc giữ danh sách tối thiểu 27 rem. Ngăn xem nhanh mặc định 21 rem, kéo trong khoảng 17–28 rem theo chỗ còn lại; khi không đủ chỗ, ngăn phủ cạnh phải. Tiêu đề ngăn luôn ở phía trên phần cuộn, cùng mức với đầu bảng.
 - Dùng token màu của theme và scale tương đối của GPUI cho chữ, khoảng cách và kích thước control. Width của Column cần giải quyết theo Pixels. Giữ nút thao tác có nhãn và dùng biến thể primary cho hành động cam kết trong form.
 - Ưu tiên Button mặc định cho lệnh cần thấy ngay và Button outline cho điều hướng quay lại hoặc thao tác thứ cấp. UUID giữ khóa nội bộ, còn mã nghiệp vụ là mã duy nhất để tra cứu và liên kết hồ sơ; bảng hiển thị STT cùng mã nghiệp vụ.
 - Root sở hữu Dialog, Sheet và Notification. Giữ hành vi Escape, focus lúc quay lại, điều hướng bằng bàn phím, trạng thái loading, disabled và empty. Chỉ hiển thị thao tác khả dụng theo điều kiện và quyền của ứng dụng.
+- Kích thước cửa sổ được lưu khi thay đổi và khôi phục ở lần mở tiếp theo. Bảng vụ việc liên quan hiển thị mã vụ việc một lần trong nút mở hồ sơ.
 
 Bản HTML cũ được bảo quản dưới dạng [tư liệu lịch sử](docs/mockup/README.md). Giao diện hiện tại dùng ID cơ sở dữ liệu làm định danh nội bộ; các bảng hiển thị STT và thông tin nghiệp vụ.
 

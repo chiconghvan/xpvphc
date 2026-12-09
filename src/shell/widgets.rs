@@ -2,12 +2,45 @@ use gpui_kit::component::{
     ActiveTheme,
     description_list::{DescriptionItem, DescriptionList},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    h_flex,
     label::Label,
+    scroll::ScrollableElement,
     table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, FontWeight, SharedString, Stateful, Styled, div, rems};
+use gpui_kit::{AnyElement, App, Div, FontWeight, ScrollHandle, SharedString, Styled, div, rems};
+
+pub(super) fn scene_bar(cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .pb_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+}
+
+pub(super) fn scene_title(title: impl Into<SharedString>) -> impl IntoElement {
+    let title = title.into();
+    div()
+        .id("scene-title")
+        .role(gpui_kit::Role::Heading)
+        .aria_label(title.clone())
+        .flex_1()
+        .flex_basis(rems(9.0))
+        .min_w_0()
+        .text_xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(title)
+}
+
+pub(super) fn scene_header(title: impl Into<SharedString>, cx: &App) -> Div {
+    scene_bar(cx).child(scene_title(title))
+}
 
 #[track_caller]
 pub fn heading(title: impl Into<SharedString>, subtitle: impl Into<SharedString>, cx: &App) -> Div {
@@ -20,7 +53,34 @@ pub fn heading(title: impl Into<SharedString>, subtitle: impl Into<SharedString>
                 .text_lg()
                 .font_weight(FontWeight::SEMIBOLD),
         )
-        .when(!subtitle.is_empty(), |el| el.child(caption(subtitle, cx)))
+        .when(!subtitle.is_empty(), |view| {
+            view.child(caption(subtitle, cx))
+        })
+}
+
+pub(super) fn scene_body(scroll: &ScrollHandle, content: impl IntoElement) -> impl IntoElement {
+    div()
+        .id("page-scroll")
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .vertical_scrollbar(scroll)
+        .child(div().min_w_0().pb_2().child(content))
+}
+
+pub(super) fn form_footer(cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .flex_none()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+        .py_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().muted)
 }
 
 #[track_caller]
@@ -61,20 +121,6 @@ pub fn placeholder(title: &'static str, description: &'static str) -> Empty {
     )
 }
 
-pub fn metric(id: &'static str, label: &'static str, value: String, cx: &App) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .gap_1()
-        .flex_1()
-        .min_w_0()
-        .child(
-            Label::new(value)
-                .id("value")
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(caption(label, cx).id("caption"))
-}
-
 pub fn small_table(
     headers: &[(&'static str, bool)],
     rows: Vec<Vec<AnyElement>>,
@@ -101,7 +147,7 @@ pub fn small_table(
                 TableRow::new().children(std::iter::once(ordinal).chain(cells).enumerate().map(
                     |(index, cell)| {
                         let cell = TableCell::new().child(cell);
-                        if index == 0 || headers[index - 1].1 {
+                        if index == 0 || headers.get(index - 1).is_some_and(|header| header.1) {
                             cell.text_right()
                         } else {
                             cell

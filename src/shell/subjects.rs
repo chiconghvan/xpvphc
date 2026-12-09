@@ -265,7 +265,7 @@ impl SubjectDraft {
 }
 
 impl Shell {
-    pub(super) fn render_add_subject(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_add_subject(&self, columns: usize, cx: &Context<Self>) -> AnyElement {
         let draft = self.subject_draft.as_ref().expect("subject form exists");
         let groups = RadioGroup::horizontal("subject-kind")
             .selected_index(Some(usize::from(draft.kind == SubjectKind::Organization)))
@@ -286,7 +286,7 @@ impl Shell {
         let content = match draft.kind {
             SubjectKind::Individual => section(
                 "Thông tin cá nhân",
-                fields.grid(PERSON_KEYS, 2, &draft.errors),
+                fields.grid(PERSON_KEYS, columns, &draft.errors),
             )
             .into_any_element(),
             SubjectKind::Organization => {
@@ -307,7 +307,7 @@ impl Shell {
                     .gap_4()
                     .child(section(
                         "Thông tin tổ chức",
-                        fields.grid(ORG.iter().map(|field| field.key), 2, &draft.errors),
+                        fields.grid(ORG.iter().map(|field| field.key), columns, &draft.errors),
                     ))
                     .child(section(
                         "Người đại diện",
@@ -315,7 +315,7 @@ impl Shell {
                             .gap_2()
                             .child(fields.grid(
                                 REP_KEYS.into_iter().chain(["rep-title"]),
-                                2,
+                                columns,
                                 &draft.errors,
                             ))
                             .child(copy_address),
@@ -341,7 +341,7 @@ impl Shell {
                                         DELEGATE_KEYS
                                             .into_iter()
                                             .chain(["authorization-no", "authorization-scope"]),
-                                        2,
+                                        columns,
                                         &draft.errors,
                                     ),
                                 ),
@@ -412,7 +412,6 @@ impl Shell {
                             shell.open(Child::Case(id, CaseTab::Overview), window, cx)
                         }))
                         .into_any_element(),
-                    text_cell(case.code.clone()),
                     text_cell(case.display_name().to_owned()),
                     text_cell(case.period.display()),
                     text_cell(case.sector.clone()),

@@ -1,14 +1,14 @@
 use super::Shell;
-use super::widgets::{caption, heading, section};
+use super::widgets::{caption, scene_body, scene_header, section};
 use crate::domain::SECTORS;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
-    button::Button,
+    button::{Button, ButtonVariants},
     form::{Field, Form},
     h_flex,
     input::Input,
-    scroll::ScrollableElement,
+    tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -23,6 +23,8 @@ pub struct AppSettings {
     pub active_database_file: Option<PathBuf>,
     pub sectors: Vec<String>,
     pub dark_theme: bool,
+    #[serde(default)]
+    pub window_size: Option<[f32; 2]>,
 }
 
 impl Default for AppSettings {
@@ -35,7 +37,24 @@ impl Default for AppSettings {
             active_database_file: None,
             sectors: SECTORS.iter().map(|value| (*value).to_owned()).collect(),
             dark_theme: false,
+            window_size: None,
         }
+    }
+}
+
+impl AppSettings {
+    pub(super) fn remember_window_size(&mut self, width: f32, height: f32) -> bool {
+        if !width.is_finite() || !height.is_finite() || width < 320.0 || height < 240.0 {
+            return false;
+        }
+
+        let size = [width, height];
+        if self.window_size == Some(size) {
+            return false;
+        }
+
+        self.window_size = Some(size);
+        true
     }
 }
 
@@ -82,68 +101,68 @@ impl Shell {
                     .display()
                     .to_string()
             });
-        let sectors =
-            self.settings
-                .sectors
-                .iter()
-                .enumerate()
-                .map(|(index, sector)| {
-                    if self.editing_sector == Some(index) {
-                        h_flex()
-                            .gap_2()
-                            .w_full()
-                            .child(
-                                Input::new(&self.new_sector_input)
-                                    .id("edit-sector-input")
-                                    .w_full(),
-                            )
-                            .child(Button::new("save-sector-edit").label("Lưu").on_click(
-                                cx.listener(move |shell, _, window, cx| {
+        let sectors = self
+            .settings
+            .sectors
+            .iter()
+            .enumerate()
+            .map(|(index, sector)| {
+                if self.editing_sector == Some(index) {
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .w_full()
+                        .child(
+                            Input::new(&self.sector_input)
+                                .id("edit-sector-input")
+                                .w_full(),
+                        )
+                        .child(
+                            Button::new("save-sector-edit")
+                                .primary()
+                                .label("Lưu")
+                                .on_click(cx.listener(move |shell, _, window, cx| {
                                     shell.save_sector(Some(index), window, cx)
-                                }),
-                            ))
-                            .child(Button::new("cancel-sector-edit").label("Hủy").on_click(
-                                cx.listener(|shell, _, _, cx| {
+                                })),
+                        )
+                        .child(
+                            Button::new("cancel-sector-edit")
+                                .outline()
+                                .label("Hủy")
+                                .on_click(cx.listener(|shell, _, _, cx| {
                                     shell.editing_sector = None;
                                     cx.notify();
-                                }),
-                            ))
-                            .into_any_element()
-                    } else {
-                        h_flex()
-                            .justify_between()
-                            .gap_2()
-                            .w_full()
-                            .child(div().flex_1().child(sector.clone()))
-                            .child(
-                                Button::new(format!("edit-sector-{index}"))
-                                    .outline()
-                                    .label("Sửa")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.edit_sector(index, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("delete-sector-{index}"))
-                                    .outline()
-                                    .label("Xóa")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.delete_sector(index, window, cx)
-                                    })),
-                            )
-                            .into_any_element()
-                    }
-                });
-        v_flex()
-            .gap_4()
-            .flex_1()
-            .min_h_0()
-            .child(heading(
-                "Cài đặt",
-                "Quản lý nơi lưu dữ liệu, giao diện và lĩnh vực xử phạt.",
-                cx,
-            ))
-            .child(section(
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    h_flex()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_2()
+                        .w_full()
+                        .child(div().flex_1().min_w_0().child(sector.clone()))
+                        .child(
+                            Button::new(format!("edit-sector-{index}"))
+                                .outline()
+                                .label("Sửa")
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.edit_sector(index, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(format!("delete-sector-{index}"))
+                                .outline()
+                                .label("Xóa")
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.delete_sector(index, window, cx)
+                                })),
+                        )
+                        .into_any_element()
+                }
+            });
+        let body = match self.settings_tab {
+            0 => section(
                 "Lưu trữ cơ sở dữ liệu",
                 v_flex()
                     .gap_2()
@@ -167,8 +186,9 @@ impl Shell {
                                 shell.choose_storage_directory(window, cx)
                             })),
                     ),
-            ))
-            .child(section(
+            )
+            .into_any_element(),
+            1 => section(
                 "Giao diện",
                 h_flex().gap_2().child(
                     Button::new("settings-theme")
@@ -181,15 +201,16 @@ impl Shell {
                         })
                         .on_click(cx.listener(|shell, _, _, cx| shell.toggle_theme(cx))),
                 ),
-            ))
-            .child(section(
+            )
+            .into_any_element(),
+            _ => section(
                 "Lĩnh vực xử phạt",
                 v_flex()
                     .gap_2()
                     .child(
                         Form::vertical().columns(1).child(
                             Field::new().label("Tên lĩnh vực").child(
-                                Input::new(&self.sector_input)
+                                Input::new(&self.new_sector_input)
                                     .id("new-sector-input")
                                     .w_full(),
                             ),
@@ -198,8 +219,31 @@ impl Shell {
                     .child(Button::new("add-sector").label("Thêm lĩnh vực").on_click(
                         cx.listener(|shell, _, window, cx| shell.save_sector(None, window, cx)),
                     ))
-                    .child(v_flex().gap_1().children(sectors).overflow_y_scrollbar()),
-            ))
+                    .child(v_flex().gap_1().children(sectors)),
+            )
+            .into_any_element(),
+        };
+        v_flex()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(scene_header("Cài đặt", cx))
+            .child(
+                TabBar::new("settings-tabs")
+                    .menu(true)
+                    .underline()
+                    .selected_index(self.settings_tab)
+                    .children(
+                        ["Lưu trữ", "Giao diện", "Lĩnh vực xử phạt"]
+                            .map(|label| Tab::new().label(label)),
+                    )
+                    .on_click(cx.listener(|shell, tab: &usize, window, cx| {
+                        shell.settings_tab = *tab;
+                        shell.scroll_to_top(window, cx);
+                    })),
+            )
+            .child(scene_body(&self.scroll, body))
             .into_any_element()
     }
 
