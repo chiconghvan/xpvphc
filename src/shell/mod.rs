@@ -11,7 +11,6 @@ pub(crate) mod widgets;
 use crate::domain::{Id, Ledger, MeasureGroup, lookup_key, money};
 use crate::store::LocalStore;
 use crate::{GoBack, HideLookupPreview, OpenSelectedRecord, ShowLookupPreview};
-use chrono::{FixedOffset, Utc};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -24,7 +23,6 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     sidebar::{Sidebar, SidebarHeader, SidebarItem, SidebarMenu, SidebarMenuItem},
-    status_bar::StatusBar,
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
@@ -2187,8 +2185,6 @@ impl Render for Shell {
                 )
                 .into_any_element()
         };
-        let local_time =
-            Utc::now().with_timezone(&FixedOffset::east_opt(7 * 3600).expect("valid offset"));
         v_flex()
             .id("desktop-shell")
             .key_context("LedgerShell")
@@ -2197,22 +2193,5 @@ impl Render for Shell {
             .bg(cx.theme().background)
             .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.back(window, cx)))
             .child(main_regions)
-            .when(!short, |shell| {
-                shell.child(
-                    StatusBar::new()
-                        .flex_none()
-                        .left(
-                            div()
-                                .id("data-mode")
-                                .test_support()
-                                .aria_label("Cơ sở dữ liệu cục bộ")
-                                .child("Cơ sở dữ liệu cục bộ"),
-                        )
-                        .right(caption(
-                            format!("Ngoại tuyến  ·  {}", local_time.format("%d/%m/%Y")),
-                            cx,
-                        )),
-                )
-            })
     }
 }
