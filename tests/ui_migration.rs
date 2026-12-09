@@ -100,7 +100,7 @@ fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppC
                 assert!(window.find("numbering-add-subject").visible());
             }
         }
-        window.click("nav-settings", cx);
+        window.within("settings-menu").click("sidebar-item", cx);
         assert_eq!(shell.read(cx).page(), Page::Settings);
         assert!(window.find("choose-storage-directory").visible());
         assert!(window.find("import-database-file").visible());
@@ -263,6 +263,48 @@ fn case_and_subject_profiles_expose_edit_and_delete_commands(cx: &mut TestAppCon
         assert!(window.has_active_dialog(cx));
         window.press("escape", cx);
         assert!(!window.has_active_dialog(cx));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn document_sheet_fits_a_narrow_case_profile(cx: &mut TestAppContext) {
+    let ledger = so_xu_phat::demo::ledger();
+    let case_id = ledger.cases[0].id;
+    let (handle, shell) = open_shell(cx, ledger, 1440.0);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("open-case", cx);
+        let tab = window
+            .within("case-tabs")
+            .find_by_label(CaseTab::Documents.label());
+        let path = tab.path();
+        let (tab_id, parent) = path.split_last().unwrap();
+        window
+            .within(parent.last().unwrap().clone())
+            .click(tab_id.clone(), cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(case_id, CaseTab::Documents))
+        );
+        window.click("add-document", cx);
+        assert!(window.has_active_sheet(cx));
+    })
+    .unwrap();
+
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_resize(size(px(360.0), px(420.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("choose-document").visible());
+        assert!(window.find("close-document").visible());
+        assert!(window.find("store-document").visible());
+        window.press("escape", cx);
+        assert!(!window.has_active_sheet(cx));
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(case_id, CaseTab::Documents))
+        );
     })
     .unwrap();
 }

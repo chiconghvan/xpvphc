@@ -23,10 +23,9 @@ use gpui_kit::component::{
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-    sidebar::{Sidebar, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarHeader, SidebarItem, SidebarMenu, SidebarMenuItem},
     status_bar::StatusBar,
     table::{DataTable, TableEvent, TableState},
-    toolbar::Toolbar,
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -35,9 +34,8 @@ use gpui_kit::{
     SharedString, Subscription, TestSupportExt, Window, div, px, rems,
 };
 use navigation::{CaseTab, Child, Navigation, Page};
-use std::rc::Rc;
 use table::{Header, LedgerTable, Row};
-use widgets::{caption, details, heading, placeholder};
+use widgets::{caption, details, placeholder, scene_header};
 
 const CASE_COLS: &[Header] = &[
     Header("ordinal", "STT", 4.0, true),
@@ -69,6 +67,7 @@ const MEASURE_COLS: &[Header] = &[
 ];
 
 const ICON_RAIL_WIDTH: Pixels = px(48.0);
+const LIST_MIN_REM: f32 = 27.0;
 const PREVIEW_MIN_REM: f32 = 17.0;
 
 fn compact_sidebar(width: Pixels, rem: Pixels) -> bool {
@@ -84,8 +83,12 @@ fn workspace_width(width: Pixels, rem: Pixels) -> Pixels {
     (width - reserved).max(px(0.0))
 }
 
+fn sidebar_panel_width(state: &ResizableState, rem: Pixels) -> Pixels {
+    state.sizes().first().copied().unwrap_or(rem * 14.0)
+}
+
 fn preview_max_width(workspace: Pixels, rem: Pixels) -> Pixels {
-    (workspace - rem * 28.0).min(rem * 28.0)
+    (workspace - rem * (LIST_MIN_REM + 1.0)).min(rem * 28.0)
 }
 
 type SelectEntity = Entity<SelectState<Vec<SharedString>>>;
@@ -257,8 +260,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let weak = cx.entity().downgrade();
-        let lookup = |kind: Page,
+        let weak = cx.weak_entity();
+        let lookup = |page: Page,
                       titles: &'static [Header],
                       search_hint,
                       filters: Vec<SharedString>,
@@ -266,25 +269,22 @@ impl Shell {
                       cx: &mut Context<Self>| {
             let owner = weak.clone();
             let table = cx.new(|cx| {
-                let activate_column = match kind {
-                    Page::Subjects => Some(1),
-                    Page::Measures => Some(2),
-                    _ => None,
-                };
-                let activate = activate_column.map(|_| {
-                    let activate: table::ActivateRow = Rc::new(move |id, window, cx| {
-                        owner
-                            .update(cx, |shell, cx| shell.activate_row(kind, id, window, cx))
-                            .ok();
+                let mut delegate = LedgerTable::new(titles);
+                if matches!(page, Page::Cases | Page::Subjects) {
+                    delegate.on_click_row(move |cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            let preview = match page {
+                                Page::Cases => &mut shell.case_preview_open,
+                                _ => &mut shell.subject_preview_open,
+                            };
+                            if !*preview {
+                                *preview = true;
+                                cx.notify();
+                            }
+                        });
                     });
-                    activate
-                });
-                TableState::new(
-                    LedgerTable::new(titles, activate, activate_column),
-                    window,
-                    cx,
-                )
-                .row_selectable(true)
+                }
+                TableState::new(delegate, window, cx).row_selectable(true)
             });
             let search = cx.new(|cx| InputState::new(window, cx).placeholder(search_hint));
             let filter =
@@ -368,11 +368,14 @@ impl Shell {
             file: None,
             editing: None,
         };
+        let rem = cx.theme().font_size;
+        let docked = preview_max_width(workspace_width(window.viewport_size().width, rem), rem)
+            >= rem * PREVIEW_MIN_REM;
         let mut shell = Self {
             selected_case: ledger.cases.first().map(|case| case.id),
             selected_subject: ledger.subjects.first().map(|subject| subject.id),
-            case_preview_open: !ledger.cases.is_empty(),
-            subject_preview_open: !ledger.subjects.is_empty(),
+            case_preview_open: docked && !ledger.cases.is_empty(),
+            subject_preview_open: docked && !ledger.subjects.is_empty(),
             case_panes: cx.new(|_| ResizableState::default()),
             subject_panes: cx.new(|_| ResizableState::default()),
             sidebar_panes: cx.new(|_| ResizableState::default()),
@@ -441,46 +444,45 @@ impl Shell {
                 },
             ));
         }
-        self.subscriptions.push(cx.subscribe_in(
-            &self.cases.table,
-            window,
-            |shell, state, event: &TableEvent, window, cx| {
-                let row = match event {
-                    TableEvent::SelectRow(row) | TableEvent::DoubleClickedRow(row) => *row,
-                    _ => return,
-                };
-                if let Some(row) = state.read(cx).delegate().rows.get(row) {
-                    let id = row.target;
-                    if shell.selected_case != Some(id) {
-                        shell.case_preview_open = true;
-                        shell.selected_case = Some(id);
+        for page in [Page::Cases, Page::Subjects, Page::Measures] {
+            let table = self.lookup(page).table.clone();
+            self.subscriptions.push(cx.subscribe_in(
+                &table,
+                window,
+                move |shell, state, event: &TableEvent, window, cx| {
+                    let index = match event {
+                        TableEvent::SelectRow(index) | TableEvent::DoubleClickedRow(index) => {
+                            *index
+                        }
+                        _ => return,
+                    };
+                    let Some(id) = state
+                        .read(cx)
+                        .delegate()
+                        .rows
+                        .get(index)
+                        .map(|row| row.target)
+                    else {
+                        return;
+                    };
+                    match page {
+                        Page::Cases if shell.selected_case != Some(id) => {
+                            shell.selected_case = Some(id);
+                            shell.case_preview_open = true;
+                        }
+                        Page::Subjects if shell.selected_subject != Some(id) => {
+                            shell.selected_subject = Some(id);
+                            shell.subject_preview_open = true;
+                        }
+                        _ => {}
                     }
                     if matches!(event, TableEvent::DoubleClickedRow(_)) {
-                        shell.open(Child::Case(id, CaseTab::Overview), window, cx);
+                        shell.activate_row(page, id, window, cx);
                     }
                     cx.notify();
-                }
-            },
-        ));
-        self.subscriptions.push(cx.subscribe_in(
-            &self.subjects.table,
-            window,
-            |shell, state, event: &TableEvent, window, cx| {
-                let row = match event {
-                    TableEvent::SelectRow(row) | TableEvent::DoubleClickedRow(row) => *row,
-                    _ => return,
-                };
-                if let Some(row) = state.read(cx).delegate().rows.get(row) {
-                    let id = row.target;
-                    shell.selected_subject = Some(id);
-                    shell.subject_preview_open = true;
-                    if matches!(event, TableEvent::DoubleClickedRow(_)) {
-                        shell.open(Child::Subject(id), window, cx);
-                    }
-                    cx.notify();
-                }
-            },
-        ));
+                },
+            ));
+        }
         self.subscriptions
             .push(cx.observe_window_bounds(window, |shell, window, cx| {
                 if let gpui_kit::WindowBounds::Windowed(bounds) = window.window_bounds()
@@ -685,6 +687,7 @@ impl Shell {
 
     fn activate_row(&mut self, page: Page, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         match page {
+            Page::Cases => self.open(Child::Case(id, CaseTab::Overview), window, cx),
             Page::Subjects => self.open(Child::Subject(id), window, cx),
             Page::Measures => self.open(Child::Case(id, CaseTab::Decision), window, cx),
             _ => {}
@@ -793,6 +796,10 @@ impl Shell {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form_busy() {
+            return;
+        }
+
         if let Some(closed) = self.navigation.back() {
             match closed {
                 Child::Record | Child::EditCase(_) => self.record = None,
@@ -819,12 +826,25 @@ impl Shell {
         self.selected_case
     }
 
-    fn sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
-        let items = Page::ALL.into_iter().map(|page| {
+    fn form_busy(&self) -> bool {
+        self.record.as_ref().is_some_and(|draft| draft.busy)
+            || self.subject_draft.as_ref().is_some_and(|draft| draft.busy)
+    }
+
+    fn sidebar(
+        &self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let busy = self.form_busy();
+        let item = |page: Page| {
             SidebarMenuItem::new(page.label())
                 .id(page.id())
+                .accessibility_label(page.label())
                 .icon(page.icon())
                 .active(page == self.navigation.page())
+                .disable(busy)
                 .collapsed(compact)
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     shell.navigation.select(page);
@@ -835,7 +855,7 @@ impl Shell {
                     shell.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
                     cx.notify();
                 }))
-        });
+        };
         Sidebar::new("sidebar")
             .w_full()
             .min_w_0()
@@ -856,51 +876,46 @@ impl Shell {
                     ),
                 )
             })
-            .child(SidebarMenu::new().children(items))
+            .child(SidebarMenu::new().children(Page::ALL.into_iter().map(item)))
             .footer(
-                SidebarFooter::new().child(
-                    Button::new(Page::Settings.id())
-                        .label(if compact { "" } else { Page::Settings.label() })
-                        .accessibility_label(Page::Settings.label())
-                        .tooltip(Page::Settings.label())
-                        .icon(Page::Settings.icon())
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            shell.navigation.select(Page::Settings);
-                            shell.back_focus.clear();
-                            shell.record = None;
-                            shell.subject_draft = None;
-                            shell.banner = None;
-                            shell.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
-                            cx.notify();
-                        })),
+                div().w_full().min_w_0().child(
+                    SidebarMenu::new()
+                        .w_full()
+                        .child(item(Page::Settings))
+                        .render("settings-menu", window, cx),
                 ),
             )
     }
 
-    fn lookup_toolbar(&self, page: Page, cx: &Context<Self>) -> Toolbar {
+    fn lookup_toolbar(&self, page: Page, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let lookup = self.lookup(page);
         let filter_label = match page {
             Page::Cases => "Lĩnh vực",
             Page::Subjects => "Loại đối tượng",
             _ => "Nhóm biện pháp",
         };
-        Toolbar::new(format!("lookup-toolbar-{}", page.id()))
-            .small()
+        h_flex()
+            .gap_2()
+            .when(narrow, |toolbar| toolbar.flex_wrap())
             .w_full()
-            .content(
-                div().flex_1().min_w_0().child(
-                    Input::new(&lookup.search)
-                        .small()
-                        .id(format!("lookup-input-{}", page.id()))
-                        .aria_label(match page {
-                            Page::Cases => "Tìm vụ việc",
-                            Page::Subjects => "Tìm đối tượng",
-                            _ => "Tìm biện pháp",
-                        }),
-                ),
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(narrow, |el| el.flex_basis(gpui_kit::relative(1.0)))
+                    .child(
+                        Input::new(&lookup.search)
+                            .small()
+                            .id(format!("lookup-input-{}", page.id()))
+                            .aria_label(match page {
+                                Page::Cases => "Tìm vụ việc",
+                                Page::Subjects => "Tìm đối tượng",
+                                _ => "Tìm biện pháp",
+                            }),
+                    ),
             )
-            .content(
-                div().w_48().child(
+            .child(
+                div().max_w_full().w_48().child(
                     Select::new(&lookup.filter)
                         .small()
                         .w_full()
@@ -910,6 +925,7 @@ impl Shell {
             .when(page == Page::Cases && !self.case_preview_open, |toolbar| {
                 toolbar.child(
                     Button::new("show-case-preview")
+                        .small()
                         .outline()
                         .label("Xem nhanh")
                         .disabled(self.selected_case.is_none())
@@ -923,6 +939,7 @@ impl Shell {
                 |toolbar| {
                     toolbar.child(
                         Button::new("show-subject-preview")
+                            .small()
                             .outline()
                             .label("Xem nhanh")
                             .disabled(self.selected_subject.is_none())
@@ -959,18 +976,26 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .when(page == Page::Cases, |table| {
-                        table
-                            .key_context("CaseLookup")
-                            .on_action(cx.listener(|shell, _: &OpenSelectedRecord, window, cx| {
-                                if let Some(id) = shell.selected_case {
-                                    shell.open(Child::Case(id, CaseTab::Overview), window, cx);
-                                }
-                            }))
-                            .on_action(cx.listener(|shell, _: &ShowLookupPreview, window, cx| {
-                                shell.show_case_preview(window, cx);
-                            }))
-                    })
+                    .key_context("LedgerLookup")
+                    .on_action(
+                        cx.listener(move |shell, _: &OpenSelectedRecord, window, cx| {
+                            let table = shell.lookup(page).table.read(cx);
+                            let target = table
+                                .selected_row()
+                                .and_then(|index| table.delegate().rows.get(index))
+                                .map(|row| row.target);
+                            if let Some(id) = target {
+                                shell.activate_row(page, id, window, cx);
+                            }
+                        }),
+                    )
+                    .on_action(
+                        cx.listener(move |shell, _: &ShowLookupPreview, window, cx| match page {
+                            Page::Cases => shell.show_case_preview(window, cx),
+                            Page::Subjects => shell.show_subject_preview(window, cx),
+                            _ => {}
+                        }),
+                    )
                     .child(if count == 0 {
                         placeholder(
                             "Không có kết quả",
@@ -979,26 +1004,11 @@ impl Shell {
                         .into_any_element()
                     } else {
                         DataTable::new(&lookup.table)
-                            .small()
                             .accessibility_label(title)
                             .into_any_element()
                     }),
             )
             .child(caption(format!("{count} {name}"), cx))
-    }
-
-    fn lookup_panel(
-        &self,
-        page: Page,
-        title: &'static str,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        v_flex()
-            .gap_2()
-            .flex_1()
-            .min_h_0()
-            .child(self.lookup_toolbar(page, cx))
-            .child(self.lookup_results(page, title, cx))
     }
 
     fn show_case_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1046,6 +1056,7 @@ impl Shell {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel-delete-case")
+                                .outline()
                                 .label("Hủy")
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -1104,44 +1115,48 @@ impl Shell {
                     .gap_3()
                     .child(
                         h_flex()
-                            .justify_between()
+                            .items_start()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(case.party_names()),
+                                    .child(case.code.clone()),
                             )
                             .child(
-                                Button::new("open-case")
-                                    .small()
-                                    .label("Mở hồ sơ")
-                                    .flex_none()
-                                    .track_focus(&self.preview_focus)
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.preview_focus.focus(window, cx);
-                                        shell.open(Child::Case(id, CaseTab::Overview), window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
                                 Button::new("preview-edit-case")
-                                    .outline()
-                                    .label("Sửa")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Pencil)
+                                    .accessibility_label("Sửa vụ việc")
+                                    .tooltip("Sửa vụ việc")
                                     .on_click(cx.listener(move |shell, _, window, cx| {
                                         shell.open(Child::EditCase(id), window, cx)
                                     })),
                             )
                             .child(
                                 Button::new("preview-delete-case")
-                                    .danger()
-                                    .label("Xóa")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Trash)
+                                    .accessibility_label("Xóa vụ việc")
+                                    .tooltip("Xóa vụ việc")
                                     .on_click(cx.listener(move |shell, _, window, cx| {
                                         shell.confirm_delete_case(id, window, cx)
                                     })),
                             ),
+                    )
+                    .child(
+                        Button::new("open-case")
+                            .small()
+                            .self_start()
+                            .label("Mở hồ sơ")
+                            .track_focus(&self.preview_focus)
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.preview_focus.focus(window, cx);
+                                shell.open(Child::Case(id, CaseTab::Overview), window, cx);
+                            })),
                     )
                     .child(div().child(if case.behavior.is_empty() {
                         case.outcome.label().to_owned()
@@ -1150,15 +1165,7 @@ impl Shell {
                     }))
                     .child(
                         details([
-                            ("Mã vụ việc", case.code.clone()),
-                            (
-                                "Tên vụ việc",
-                                if case.name.is_empty() {
-                                    "Chưa đặt tên".into()
-                                } else {
-                                    case.name.clone()
-                                },
-                            ),
+                            ("Tên vụ việc", case.display_name().to_owned()),
                             ("Đối tượng", case.party_names()),
                             ("Ngày vi phạm", case.period.display()),
                             ("Lĩnh vực", case.sector.clone()),
@@ -1219,9 +1226,10 @@ impl Shell {
                     .child(
                         Button::new("hide-case-preview")
                             .small()
-                            .outline()
-                            .label("Ẩn")
+                            .ghost()
+                            .icon(IconName::ChevronRight)
                             .accessibility_label("Ẩn xem nhanh")
+                            .tooltip("Ẩn xem nhanh (Esc)")
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.hide_case_preview(window, cx)
                             })),
@@ -1234,44 +1242,6 @@ impl Shell {
                     .child(div().p_3().child(body))
                     .overflow_y_scrollbar(),
             )
-    }
-
-    fn cases_page(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
-        v_flex()
-            .gap_3()
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .when(self.case_preview_open, |el| {
-                el.key_context("CasePreviewOpen").on_action(cx.listener(
-                    |shell, _: &HideLookupPreview, window, cx| {
-                        shell.hide_case_preview(window, cx);
-                    },
-                ))
-            })
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_4()
-                    .child(heading(
-                        "Sổ vụ việc",
-                        "Tra cứu và ghi nhận hồ sơ vi phạm hành chính đã xử lý xong.",
-                        cx,
-                    ))
-                    .child(
-                        Button::new("record-case")
-                            .icon(IconName::Plus)
-                            .label("Ghi sổ vụ việc")
-                            .track_focus(&self.record_focus)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.record_focus.focus(window, cx);
-                                shell.open(Child::Record, window, cx);
-                            })),
-                    ),
-            )
-            .child(gpui_kit::component::separator::Separator::horizontal())
-            .child(self.lookup_toolbar(Page::Cases, cx))
-            .child(self.lookup_workspace(Page::Cases, width, cx))
     }
 
     fn lookup_workspace(&self, page: Page, width: Pixels, cx: &Context<Self>) -> AnyElement {
@@ -1295,52 +1265,59 @@ impl Shell {
             _ => return list.into_any_element(),
         };
         let rem = cx.theme().font_size;
+        let table_min = rem * LIST_MIN_REM;
         let preview_max = preview_max_width(width, rem);
         let docked = preview_max >= rem * PREVIEW_MIN_REM;
-        let workspace = div()
+        div()
             .id("lookup-workspace")
             .relative()
             .flex()
             .flex_1()
             .min_h_0()
-            .min_w_0();
-        let workspace = if docked {
-            workspace.child(
-                h_resizable(format!("{}-panes", page.id()))
-                    .with_state(panes)
-                    .child(
-                        resizable_panel()
-                            .size_range(rem * 27.0..Pixels::MAX)
-                            .child(div().size_full().flex().child(list)),
+            .min_w_0()
+            .map(|workspace| {
+                if docked {
+                    workspace.child(
+                        h_resizable(format!("{}-panes", page.id()))
+                            .with_state(panes)
+                            .child(
+                                resizable_panel().size_range(table_min..Pixels::MAX).child(
+                                    div()
+                                        .size_full()
+                                        .flex()
+                                        .when(open, |pane| pane.pr_2())
+                                        .child(list),
+                                ),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .visible(open)
+                                    .size((rem * 21.0).min(preview_max))
+                                    .size_range(rem * PREVIEW_MIN_REM..preview_max)
+                                    .fixed()
+                                    .child(preview),
+                            ),
                     )
-                    .child(
-                        resizable_panel()
-                            .visible(open)
-                            .size((rem * 21.0).min(preview_max))
-                            .size_range(rem * PREVIEW_MIN_REM..preview_max)
-                            .fixed()
-                            .child(preview),
-                    ),
-            )
-        } else {
-            workspace.child(list).when(open, |workspace| {
-                workspace.child(
-                    div()
-                        .id("compact-preview")
-                        .absolute()
-                        .right_0()
-                        .top_0()
-                        .bottom_0()
-                        .w((width * 0.9).min(rem * 24.0))
-                        .bg(cx.theme().background)
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .occlude()
-                        .child(preview),
-                )
+                } else {
+                    workspace.child(list).when(open, |workspace| {
+                        workspace.child(
+                            div()
+                                .id("compact-preview")
+                                .absolute()
+                                .right_0()
+                                .top_0()
+                                .bottom_0()
+                                .w((width * 0.9).min(rem * 24.0))
+                                .bg(cx.theme().background)
+                                .border_l_1()
+                                .border_color(cx.theme().border)
+                                .occlude()
+                                .child(preview),
+                        )
+                    })
+                }
             })
-        };
-        workspace.into_any_element()
+            .into_any_element()
     }
 
     fn show_subject_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1366,45 +1343,77 @@ impl Shell {
     }
 
     fn root_page(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
-        match self.navigation.page() {
-            Page::Cases => self.cases_page(width, cx).into_any_element(),
-            Page::Subjects => v_flex()
-                .gap_4()
+        let page = self.navigation.page();
+        if page == Page::Settings {
+            return self.render_settings(cx);
+        }
+        if matches!(page, Page::NumberedDocuments | Page::Trash) {
+            return v_flex()
+                .gap_2()
                 .flex_1()
                 .min_h_0()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .gap_4()
-                        .child(heading(
-                            "Đối tượng",
-                            "Hồ sơ cá nhân và tổ chức có liên quan đến các vụ việc đã ghi sổ.",
-                            cx,
-                        ))
-                        .child(
-                            Button::new("add-subject")
-                                .icon(IconName::Plus)
-                                .label("Thêm đối tượng")
-                                .track_focus(&self.add_subject_focus)
-                                .on_click(cx.listener(|shell, _, window, cx| {
-                                    shell.add_subject_focus.focus(window, cx);
-                                    shell.open(Child::AddSubject, window, cx);
-                                })),
-                        ),
-                )
-                .child(self.lookup_workspace(Page::Subjects, width, cx))
-                .into_any_element(),
-            Page::Measures => v_flex()
-                .gap_4()
-                .flex_1()
-                .min_h_0()
-                .child(heading(
-                    "Biện pháp áp dụng",
-                    "Tra đối tượng, biện pháp và quyết định xử phạt nguồn.",
-                    cx,
+                .min_w_0()
+                .child(scene_header(page.label(), cx))
+                .child(widgets::scene_body(
+                    &self.scroll,
+                    self.document_workspace(page, cx),
                 ))
-                .child(self.lookup_panel(Page::Measures, "Biện pháp theo quyết định", cx))
-                .into_any_element(),
+                .into_any_element();
+        }
+        let header = scene_header(page.label(), cx)
+            .when(page == Page::Cases, |header| {
+                header.child(
+                    Button::new("record-case")
+                        .icon(IconName::Plus)
+                        .label("Ghi sổ vụ việc")
+                        .track_focus(&self.record_focus)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.record_focus.focus(window, cx);
+                            shell.open(Child::Record, window, cx);
+                        })),
+                )
+            })
+            .when(page == Page::Subjects, |header| {
+                header.child(
+                    Button::new("add-subject")
+                        .icon(IconName::Plus)
+                        .label("Thêm đối tượng")
+                        .track_focus(&self.add_subject_focus)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.add_subject_focus.focus(window, cx);
+                            shell.open(Child::AddSubject, window, cx);
+                        })),
+                )
+            });
+        v_flex()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(
+                match page {
+                    Page::Cases => self.case_preview_open,
+                    Page::Subjects => self.subject_preview_open,
+                    _ => false,
+                },
+                |view| {
+                    view.key_context("LookupPreviewOpen").on_action(cx.listener(
+                        move |shell, _: &HideLookupPreview, window, cx| match page {
+                            Page::Cases => shell.hide_case_preview(window, cx),
+                            Page::Subjects => shell.hide_subject_preview(window, cx),
+                            _ => {}
+                        },
+                    ))
+                },
+            )
+            .child(header)
+            .child(self.lookup_toolbar(page, width < cx.theme().font_size * 26.0, cx))
+            .child(self.lookup_workspace(page, width, cx))
+            .into_any_element()
+    }
+
+    fn document_workspace(&self, page: Page, cx: &Context<Self>) -> AnyElement {
+        match page {
             Page::NumberedDocuments => {
                 let documents = self
                     .local_store
@@ -1435,7 +1444,6 @@ impl Shell {
                     .gap_4()
                     .flex_1()
                     .min_h_0()
-                    .child(heading("Cấp số văn bản", "Tra cứu số văn bản đã cấp.", cx))
                     .child(
                         Checkbox::new("quick-create-case")
                             .checked(self.numbering.quick_case)
@@ -1454,6 +1462,7 @@ impl Shell {
                         )
                         .child(
                             h_flex()
+                                .flex_wrap()
                                 .gap_2()
                                 .items_end()
                                 .child(
@@ -1485,19 +1494,19 @@ impl Shell {
                         v_flex()
                             .gap_1()
                             .child(
-                                h_flex().gap_3().children([
+                                h_flex().flex_wrap().gap_3().children([
                                     v_flex()
                                         .gap_1()
                                         .child("Số chính *")
-                                        .child(Input::new(&self.numbering.number).w(px(120.0))),
+                                        .child(Input::new(&self.numbering.number).w(rems(8.0))),
                                     v_flex()
                                         .gap_1()
                                         .child("Số phụ")
-                                        .child(Input::new(&self.numbering.suffix).w(px(100.0))),
+                                        .child(Input::new(&self.numbering.suffix).w(rems(7.0))),
                                     v_flex()
                                         .gap_1()
                                         .child("Ngày lập/ban hành * (YYYY-MM-DD)")
-                                        .child(Input::new(&self.numbering.date).w(px(220.0))),
+                                        .child(Input::new(&self.numbering.date).w(rems(14.0))),
                                 ]),
                             )
                             .when(duplicate_number, |view| {
@@ -1522,6 +1531,7 @@ impl Shell {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(
                                 Button::new("numbered-file")
@@ -1568,6 +1578,7 @@ impl Shell {
                                 let document_id = document.id;
                                 let editable = document.clone();
                                 h_flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .justify_between()
                                     .child(format!(
@@ -1646,7 +1657,6 @@ impl Shell {
             Page::Trash => v_flex()
                 .gap_3()
                 .flex_1()
-                .child(heading("Thùng rác", "Khôi phục vụ việc đã lưu trữ.", cx))
                 .children(
                     self.ledger
                         .cases
@@ -1655,6 +1665,7 @@ impl Shell {
                         .map(|case| {
                             let id = case.id;
                             h_flex()
+                                .flex_wrap()
                                 .justify_between()
                                 .child(format!("{} · {}", case.code, case.display_name()))
                                 .child(
@@ -1667,7 +1678,7 @@ impl Shell {
                         }),
                 )
                 .into_any_element(),
-            Page::Settings => self.render_settings(cx),
+            _ => unreachable!("only document and trash pages have this workspace"),
         }
     }
 
@@ -2059,29 +2070,47 @@ impl Shell {
         } else {
             2
         };
-        v_flex()
-            .gap_4()
-            .w_full()
+        let (body, footer) = match child {
+            Child::Record | Child::EditCase(_) => {
+                let (body, footer) = self.render_record(columns, cx);
+                (body, Some(footer))
+            }
+            Child::AddSubject | Child::EditSubject(_) => {
+                let (body, footer) = self.render_add_subject(columns, cx);
+                (body, Some(footer))
+            }
+            Child::Subject(id) => (self.render_subject(id, cx), None),
+            Child::Case(id, tab) => (self.render_case_detail(id, tab, cx), None),
+        };
+        let busy = self.form_busy();
+        let header = widgets::scene_bar(cx)
             .child(
                 Button::new("back")
-                    .outline()
-                    .self_start()
+                    .ghost()
+                    .compact()
                     .icon(IconName::ArrowLeft)
-                    .label(self.navigation.parent_label())
+                    .accessibility_label("Quay lại")
+                    .tooltip(format!("Quay lại {}", self.navigation.parent_label()))
+                    .disabled(busy)
                     .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
             )
-            .child(heading(child.label(), "", cx))
+            .child(widgets::scene_title(child.label()))
             .when_some(
                 match child {
-                    Child::Record | Child::EditCase(_) => Some(self.render_record(columns, cx)),
-                    Child::AddSubject | Child::EditSubject(_) => {
-                        Some(self.render_add_subject(columns, cx))
-                    }
-                    Child::Subject(id) => Some(self.render_subject(id, cx)),
-                    Child::Case(id, tab) => Some(self.render_case_detail(id, tab, cx)),
+                    Child::Case(id, _) => self.case_commands(id, cx),
+                    Child::Subject(id) => self.subject_commands(id, cx),
+                    _ => None,
                 },
-                |view, details| view.child(details),
-            )
+                |header, commands| header.child(commands),
+            );
+        v_flex()
+            .gap_2()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(header)
+            .child(widgets::scene_body(&self.scroll, body))
+            .when_some(footer, |view, footer| view.child(footer))
     }
 }
 
@@ -2090,16 +2119,10 @@ impl Render for Shell {
         let page = self.navigation.page();
         let viewport = window.viewport_size();
         let rem = cx.theme().font_size;
-        let compact = compact_sidebar(viewport.width, rem);
+        let compact_sidebar = compact_sidebar(viewport.width, rem);
         let short = viewport.height < rem * 31.0;
-        let sidebar_width = self
-            .sidebar_panes
-            .read(cx)
-            .sizes()
-            .first()
-            .copied()
-            .unwrap_or(rem * 14.0);
-        let width = if compact {
+        let sidebar_width = sidebar_panel_width(self.sidebar_panes.read(cx), rem);
+        let width = if compact_sidebar {
             workspace_width(viewport.width, rem)
         } else {
             (viewport.width - sidebar_width - rem * 2.0).max(px(0.0))
@@ -2109,7 +2132,7 @@ impl Render for Shell {
             Some(child) => self.child_page(child, width, cx).into_any_element(),
             None => self.root_page(width, cx),
         };
-        let sidebar = self.sidebar(compact, cx).into_any_element();
+        let sidebar = self.sidebar(compact_sidebar, window, cx).into_any_element();
         let workspace = div().id("workspace").flex_1().min_w_0().h_full().child(
             v_flex()
                 .id("page-content")
@@ -2119,8 +2142,8 @@ impl Render for Shell {
                 .size_full()
                 .min_h_0()
                 .min_w_0()
-                .when(compact, |page| page.p_2())
-                .when(!compact, |page| page.p_4())
+                .when(compact_sidebar, |page| page.p_2())
+                .when(!compact_sidebar, |page| page.p_4())
                 .when(short, |page| page.py_2())
                 .gap_2()
                 .when_some(self.banner.clone(), |this, banner| {
@@ -2131,7 +2154,7 @@ impl Render for Shell {
                 })
                 .child(content),
         );
-        let main_regions = if compact {
+        let main_regions = if compact_sidebar {
             h_flex()
                 .items_stretch()
                 .flex_1()
@@ -2143,7 +2166,9 @@ impl Render for Shell {
                 .into_any_element()
         } else {
             div()
-                .size_full()
+                .flex_1()
+                .min_h_0()
+                .w_full()
                 .child(
                     h_resizable("shell-panes")
                         .with_state(&self.sidebar_panes)

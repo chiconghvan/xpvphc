@@ -1,13 +1,14 @@
 use crate::domain::Id;
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
-    button::Button,
-    h_flex,
+    ActiveTheme,
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, IntoElement, SharedString, Stateful, Window, div};
+
 use std::rc::Rc;
+
+type RowClick = Rc<dyn Fn(&mut App)>;
 
 #[derive(Clone)]
 pub struct Row {
@@ -18,27 +19,22 @@ pub struct Row {
 
 pub struct Header(pub &'static str, pub &'static str, pub f32, pub bool);
 
-pub(super) type ActivateRow = Rc<dyn Fn(Id, &mut Window, &mut App)>;
-
 pub struct LedgerTable {
     columns: &'static [Header],
     pub rows: Vec<Row>,
-    activate: Option<ActivateRow>,
-    activate_column: Option<usize>,
+    on_click: Option<RowClick>,
 }
 
 impl LedgerTable {
-    pub fn new(
-        columns: &'static [Header],
-        activate: Option<ActivateRow>,
-        activate_column: Option<usize>,
-    ) -> Self {
+    pub fn new(columns: &'static [Header]) -> Self {
         Self {
             columns,
             rows: Vec::new(),
-            activate,
-            activate_column,
+            on_click: None,
         }
+    }
+    pub fn on_click_row(&mut self, handler: impl Fn(&mut App) + 'static) {
+        self.on_click = Some(Rc::new(handler));
     }
 }
 
@@ -67,7 +63,15 @@ impl TableDelegate for LedgerTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        div().id(self.rows[row].key.clone())
+        div()
+            .id(self.rows[row].key.clone())
+            .when_some(self.on_click.clone(), |row, open| {
+                row.on_click(move |event, _, cx| {
+                    if event.standard_click() && event.click_count() == 1 {
+                        open(cx);
+                    }
+                })
+            })
     }
 
     fn render_td(
@@ -77,35 +81,9 @@ impl TableDelegate for LedgerTable {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let row_data = &self.rows[row];
-        let label = row_data.cells[col].clone();
-        if let Some(activate) = self
-            .activate
-            .as_ref()
-            .filter(|_| self.activate_column == Some(col))
-        {
-            let activate = activate.clone();
-            let target = row_data.target;
-            h_flex()
-                .min_w_0()
-                .child(
-                    Button::new(format!("open-{}", row_data.key))
-                        .small()
-                        .outline()
-                        .compact()
-                        .max_w_full()
-                        .accessibility_label(label.clone())
-                        .label(label)
-                        .on_click(move |_, window, cx| activate(target, window, cx)),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .w_full()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(label)
-                .into_any_element()
-        }
+        div()
+            .w_full()
+            .truncate()
+            .child(self.rows[row].cells[col].clone())
     }
 }

@@ -6,7 +6,6 @@ use crate::domain::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, IndexPath, WindowExt,
-    alert::Alert,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     form::Form,
@@ -18,7 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Focusable, SharedString, Subscription, TestSupportExt,
+    AnyElement, App, Context, Entity, SharedString, Subscription,
     Window, div, point, px,
 };
 
@@ -547,7 +546,11 @@ impl RecordDraft {
 }
 
 impl Shell {
-    pub(super) fn render_record(&self, columns: usize, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_record(
+        &self,
+        columns: usize,
+        cx: &Context<Self>,
+    ) -> (AnyElement, AnyElement) {
         let draft = self
             .record
             .as_ref()
@@ -560,80 +563,76 @@ impl Shell {
                     .map(|step| StepperItem::new().disabled(true).child(step)),
             );
         let content = match draft.step {
-            0 => self.record_select(draft, cx),
+            0 => self.record_select(draft, columns, cx),
             1 => self.record_fields(draft, columns, cx),
             _ => self.record_review(draft, cx),
         };
-        v_flex()
+        let body = v_flex()
             .gap_4()
             .w_full()
-            .child(stepper)
-            .when(!draft.errors.is_empty(), |view| {
-                view.child(self.validation_summary(&draft.fields, &draft.errors, cx))
-            })
-            .child(content)
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        Button::new("record-cancel")
-                            .label("Hủy")
-                            .disabled(draft.busy)
-                            .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .when(draft.step > 0, |footer| {
-                                footer.child(
-                                    Button::new("record-previous")
-                                        .label("Quay lại")
-                                        .icon(IconName::ArrowLeft)
-                                        .disabled(draft.busy)
-                                        .on_click(cx.listener(|shell, _, window, cx| {
-                                            if let Some(draft) = &mut shell.record {
-                                                draft.step = draft.step.saturating_sub(1);
-                                                draft.errors.clear();
-                                            }
-                                            shell.scroll_to_top(window, cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("record-next")
-                                    .primary()
-                                    .loading(draft.busy)
-                                    .icon(if draft.step == 2 {
-                                        IconName::Check
-                                    } else {
-                                        IconName::ArrowRight
-                                    })
-                                    .label(
-                                        if draft.step == 2
-                                            && matches!(
-                                                self.navigation.child(),
-                                                Some(Child::EditCase(_))
-                                            )
-                                        {
-                                            "Lưu thay đổi"
-                                        } else if draft.step == 2 {
-                                            "Ghi sổ vụ việc"
-                                        } else {
-                                            "Tiếp tục"
-                                        },
-                                    )
-                                    .on_click(cx.listener(|shell, _, window, cx| {
-                                        shell.advance_record(window, cx)
-                                    })),
-                            ),
+            .when(columns == 1, |body| {
+                body.child(caption(
+                    format!(
+                        "Bước {}/{} · {}",
+                        draft.step + 1,
+                        STEPS.len(),
+                        STEPS[draft.step]
                     ),
+                    cx,
+                ))
+            })
+            .when(columns > 1, |body| body.child(stepper))
+            .child(content);
+        let footer = super::widgets::form_footer(cx)
+            .child(
+                Button::new("record-cancel")
+                    .outline()
+                    .label("Hủy")
+                    .disabled(draft.busy)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
             )
-            .into_any_element()
+            .when(draft.step > 0, |footer| {
+                footer.child(
+                    Button::new("record-previous")
+                        .outline()
+                        .label("Bước trước")
+                        .icon(IconName::ArrowLeft)
+                        .disabled(draft.busy)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            if let Some(draft) = &mut shell.record {
+                                draft.step = draft.step.saturating_sub(1);
+                                draft.errors.clear();
+                            }
+                            shell.scroll_to_top(window, cx);
+                        })),
+                )
+            })
+            .child(
+                Button::new("record-next")
+                    .primary()
+                    .loading(draft.busy)
+                    .icon(if draft.step == 2 {
+                        IconName::Check
+                    } else {
+                        IconName::ArrowRight
+                    })
+                    .label(
+                        if draft.step == 2
+                            && matches!(self.navigation.child(), Some(Child::EditCase(_)))
+                        {
+                            "Lưu thay đổi"
+                        } else if draft.step == 2 {
+                            "Ghi sổ vụ việc"
+                        } else {
+                            "Tiếp tục"
+                        },
+                    )
+                    .on_click(cx.listener(|shell, _, window, cx| shell.advance_record(window, cx))),
+            );
+        (body.into_any_element(), footer.into_any_element())
     }
 
-    fn record_select(&self, draft: &RecordDraft, cx: &Context<Self>) -> AnyElement {
+    fn record_select(&self, draft: &RecordDraft, columns: usize, cx: &Context<Self>) -> AnyElement {
         if self.ledger.subjects.is_empty() {
             return section(
                 "Chọn đối tượng vi phạm",
@@ -665,7 +664,16 @@ impl Shell {
             "Chọn đối tượng vi phạm",
             h_flex()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(picker))
+                .when(columns == 1, |row| row.flex_wrap())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(columns == 1, |field| {
+                            field.flex_basis(gpui_kit::relative(1.0))
+                        })
+                        .child(picker),
+                )
                 .child(
                     Button::new("record-new-subject")
                         .icon(IconName::Plus)
@@ -725,7 +733,7 @@ impl Shell {
             });
         let common = v_flex()
             .gap_3()
-            .child(fields.grid(["case-name", "outcome", "sector"], columns, &draft.errors))
+            .child(fields.grid(["outcome", "sector"], columns, &draft.errors))
             .child(
                 Checkbox::new("violation-range")
                     .label("Nhập khoảng thời gian")
@@ -780,6 +788,7 @@ impl Shell {
         };
         v_flex()
             .gap_4()
+            .child(fields.grid(["case-name"], columns, &draft.errors))
             .child(section("Biên bản vi phạm hành chính", minutes))
             .child(section(
                 "Quyết định xử phạt",
@@ -988,53 +997,4 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn validation_summary(
-        &self,
-        fields: &Fields,
-        errors: &[FieldError],
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let buttons = errors.iter().map(|error| {
-            let key = error.field;
-            Button::new(format!("error-{key}"))
-                .outline()
-                .self_start()
-                .label(format!("{} · {}", fields.label(key), error.message))
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    if key == "subject" {
-                        if let Some(draft) = &shell.record {
-                            if shell.ledger.subjects.is_empty() {
-                                shell.add_subject_focus.focus(window, cx);
-                            } else {
-                                draft
-                                    .subject_picker
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .focus(window, cx);
-                            }
-                        }
-                        return;
-                    }
-                    let fields = match shell.navigation.child() {
-                        Some(Child::Record) => shell.record.as_ref().map(|draft| &draft.fields),
-                        Some(Child::AddSubject) => {
-                            shell.subject_draft.as_ref().map(|draft| &draft.fields)
-                        }
-                        _ => None,
-                    };
-                    if let Some(fields) = fields {
-                        fields.focus(key, window, cx);
-                    }
-                }))
-        });
-        v_flex()
-            .id("form-errors")
-            .test_support()
-            .gap_1()
-            .child(Alert::error(
-                "validation",
-                format!("Kiểm tra {} trường", errors.len()),
-            ))
-            .children(buttons)
-    }
 }

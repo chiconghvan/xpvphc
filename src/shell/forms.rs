@@ -199,12 +199,6 @@ impl Fields {
         }
     }
 
-    pub fn label(&self, key: &str) -> &'static str {
-        self.controls
-            .get(key)
-            .map_or("Đối tượng vi phạm", |(spec, _)| spec.label)
-    }
-
     pub fn grid(
         &self,
         keys: impl IntoIterator<Item = &'static str>,

@@ -18,7 +18,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, TestSupportExt, Window, div};
+use gpui_kit::{AnyElement, App, Context, TestSupportExt, Window, div, rems};
 
 const GENDERS: &[&str] = &["Nam", "Nữ", "Khác"];
 const ORG: &[F] = &[
@@ -134,7 +134,7 @@ pub struct SubjectDraft {
     kind: SubjectKind,
     has_delegate: bool,
     errors: Vec<FieldError>,
-    busy: bool,
+    pub(super) busy: bool,
 }
 
 impl SubjectDraft {
@@ -265,7 +265,11 @@ impl SubjectDraft {
 }
 
 impl Shell {
-    pub(super) fn render_add_subject(&self, columns: usize, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_add_subject(
+        &self,
+        columns: usize,
+        cx: &Context<Self>,
+    ) -> (AnyElement, AnyElement) {
         let draft = self.subject_draft.as_ref().expect("subject form exists");
         let groups = RadioGroup::horizontal("subject-kind")
             .selected_index(Some(usize::from(draft.kind == SubjectKind::Organization)))
@@ -350,47 +354,39 @@ impl Shell {
                     .into_any_element()
             }
         };
-        v_flex()
+        let body = v_flex()
             .w_full()
             .gap_4()
             .child(details([("Mã đối tượng", draft.code.clone())]))
             .child(groups)
-            .when(!draft.errors.is_empty(), |view| {
-                view.child(self.validation_summary(fields, &draft.errors, cx))
-            })
-            .child(content)
+            .child(content);
+        let footer = super::widgets::form_footer(cx)
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("cancel-subject")
-                            .label("Hủy")
-                            .disabled(draft.busy)
-                            .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
-                    )
-                    .child(
-                        Button::new("save-subject")
-                            .primary()
-                            .label(
-                                if self
-                                    .navigation
-                                    .child()
-                                    .is_some_and(|child| matches!(child, Child::EditSubject(_)))
-                                {
-                                    "Lưu thay đổi"
-                                } else {
-                                    "Thêm đối tượng"
-                                },
-                            )
-                            .loading(draft.busy)
-                            .icon(IconName::Check)
-                            .on_click(
-                                cx.listener(|shell, _, window, cx| shell.save_subject(window, cx)),
-                            ),
-                    ),
+                Button::new("cancel-subject")
+                    .outline()
+                    .label("Hủy")
+                    .disabled(draft.busy)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
             )
-            .into_any_element()
+            .child(
+                Button::new("save-subject")
+                    .primary()
+                    .label(
+                        if self
+                            .navigation
+                            .child()
+                            .is_some_and(|child| matches!(child, Child::EditSubject(_)))
+                        {
+                            "Lưu thay đổi"
+                        } else {
+                            "Thêm đối tượng"
+                        },
+                    )
+                    .loading(draft.busy)
+                    .icon(IconName::Check)
+                    .on_click(cx.listener(|shell, _, window, cx| shell.save_subject(window, cx))),
+            );
+        (body.into_any_element(), footer.into_any_element())
     }
 
     pub(super) fn render_subject(&self, id: Id, cx: &Context<Self>) -> AnyElement {
@@ -493,42 +489,45 @@ impl Shell {
             .into_any_element();
         v_flex()
             .gap_4()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(caption(subject.kind().label(), cx))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Button::new("edit-subject").outline().label("Sửa").on_click(
-                                cx.listener(move |shell, _, window, cx| {
-                                    shell.open(Child::EditSubject(id), window, cx)
-                                }),
-                            ))
-                            .child(
-                                Button::new("delete-subject")
-                                    .danger()
-                                    .label("Xóa")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.confirm_delete_subject(id, window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        Button::new("subject-record-case")
-                            .label("Ghi sổ vụ việc")
-                            .icon(IconName::Plus)
-                            .track_focus(&self.record_focus)
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.record_focus.focus(window, cx);
-                                shell.open(Child::Record, window, cx);
-                            })),
-                    ),
-            )
+            .child(caption(subject.kind().label(), cx))
             .child(information)
             .child(section("Vụ việc liên quan", list))
             .into_any_element()
+    }
+
+    pub(super) fn subject_commands(&self, id: Id, cx: &Context<Self>) -> Option<AnyElement> {
+        self.ledger.subject(id)?;
+        Some(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    Button::new("subject-record-case")
+                        .label("Ghi sổ vụ việc")
+                        .icon(IconName::Plus)
+                        .track_focus(&self.record_focus)
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.record_focus.focus(window, cx);
+                            shell.open(Child::Record, window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("edit-subject")
+                        .label("Sửa")
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.open(Child::EditSubject(id), window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("delete-subject")
+                        .outline()
+                        .label("Xóa")
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.confirm_delete_subject(id, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn subject_documents(&self, id: Id, cx: &Context<Self>) -> AnyElement {
@@ -682,52 +681,64 @@ impl Shell {
                     .gap_3()
                     .child(
                         h_flex()
-                            .justify_between()
+                            .items_start()
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(subject.name().to_owned()),
+                                    .child(subject.code.clone()),
                             )
                             .child(
-                                Button::new("open-subject")
-                                    .small()
-                                    .label("Mở hồ sơ")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.open(Child::Subject(id), window, cx)
-                                    })),
-                            ),
-                    )
-                    .child(info)
-                    .child(details([
-                        ("Mã đối tượng", subject.code.clone()),
-                        ("Loại đối tượng", subject.kind().label().to_owned()),
-                        ("Số định danh", subject.displayed_id()),
-                        ("Địa chỉ", subject.address().to_owned()),
-                        (
-                            "Vụ việc liên quan",
-                            self.ledger.subject_cases(id).count().to_string(),
-                        ),
-                    ]))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
                                 Button::new("preview-edit-subject")
-                                    .outline()
-                                    .label("Sửa")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Pencil)
+                                    .accessibility_label("Sửa đối tượng")
+                                    .tooltip("Sửa đối tượng")
                                     .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.open(Child::EditSubject(id), window, cx)
+                                        shell.open(Child::EditSubject(id), window, cx);
                                     })),
                             )
                             .child(
                                 Button::new("preview-delete-subject")
-                                    .danger()
-                                    .label("Xóa")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Trash)
+                                    .accessibility_label("Xóa đối tượng")
+                                    .tooltip("Xóa đối tượng")
                                     .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.confirm_delete_subject(id, window, cx)
+                                        shell.confirm_delete_subject(id, window, cx);
                                     })),
                             ),
+                    )
+                    .child(
+                        div()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(subject.name().to_owned()),
+                    )
+                    .child(
+                        Button::new("open-subject")
+                            .small()
+                            .self_start()
+                            .label("Mở hồ sơ")
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.open(Child::Subject(id), window, cx);
+                            })),
+                    )
+                    .child(info)
+                    .child(
+                        details([
+                            ("Loại đối tượng", subject.kind().label().to_owned()),
+                            ("Số định danh", subject.displayed_id()),
+                            ("Địa chỉ", subject.address().to_owned()),
+                            (
+                                "Vụ việc liên quan",
+                                self.ledger.subject_cases(id).count().to_string(),
+                            ),
+                        ])
+                        .label_width(rems(8.0)),
                     )
                     .into_any_element()
             }
@@ -758,8 +769,10 @@ impl Shell {
                     .child(
                         Button::new("hide-subject-preview")
                             .small()
-                            .outline()
-                            .label("Ẩn")
+                            .ghost()
+                            .icon(IconName::ChevronRight)
+                            .accessibility_label("Ẩn xem nhanh")
+                            .tooltip("Ẩn xem nhanh (Esc)")
                             .on_click(cx.listener(|shell, _, window, cx| {
                                 shell.hide_subject_preview(window, cx)
                             })),
@@ -785,7 +798,7 @@ impl Shell {
             .child(DialogHeader::new().child(DialogTitle::new().child(format!("Xóa đối tượng “{name}”?")))
                 .child(DialogDescription::new().child("Thông tin đối tượng sẽ bị xóa khỏi danh sách. Bản ghi vụ việc đã ghi sổ vẫn được giữ.")))
             .child(DialogContent::new())
-            .child(DialogFooter::new().child(Button::new("cancel-delete-subject").label("Hủy")
+            .child(DialogFooter::new().child(Button::new("cancel-delete-subject").outline().label("Hủy")
                 .on_click(|_, window, cx| window.close_dialog(cx)))
                 .child(Button::new("confirm-delete-subject").danger().label("Xóa")
                     .on_click({ let owner = owner.clone(); move |_, window, cx| {

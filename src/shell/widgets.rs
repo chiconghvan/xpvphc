@@ -42,22 +42,6 @@ pub(super) fn scene_header(title: impl Into<SharedString>, cx: &App) -> Div {
     scene_bar(cx).child(scene_title(title))
 }
 
-#[track_caller]
-pub fn heading(title: impl Into<SharedString>, subtitle: impl Into<SharedString>, cx: &App) -> Div {
-    let subtitle = subtitle.into();
-    v_flex()
-        .gap_1()
-        .min_w_0()
-        .child(
-            Label::new(title)
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .when(!subtitle.is_empty(), |view| {
-            view.child(caption(subtitle, cx))
-        })
-}
-
 pub(super) fn scene_body(scroll: &ScrollHandle, content: impl IntoElement) -> impl IntoElement {
     div()
         .id("page-scroll")

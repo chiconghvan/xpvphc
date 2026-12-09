@@ -33,17 +33,10 @@ pub fn init(cx: &mut App) {
             Some("LedgerLookup > DataTable"),
         ),
         KeyBinding::new("space", ShowLookupPreview, Some("LedgerLookup > DataTable")),
-        KeyBinding::new("enter", OpenSelectedRecord, Some("CaseLookup > DataTable")),
-        KeyBinding::new("space", ShowLookupPreview, Some("CaseLookup > DataTable")),
         KeyBinding::new(
             "escape",
             HideLookupPreview,
             Some("LookupPreviewOpen || (LookupPreviewOpen > LedgerLookup) || (LookupPreviewOpen > LedgerLookup > DataTable)"),
-        ),
-        KeyBinding::new(
-            "escape",
-            HideLookupPreview,
-            Some("CasePreviewOpen > CaseLookup > DataTable"),
         ),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
