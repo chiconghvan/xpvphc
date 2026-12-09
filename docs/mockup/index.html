@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Deprecated. Historical mockup. See README.md and ../../DESIGN.md. -->
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Mockup ghi sổ hồ sơ xử phạt, tra cứu quyết định và biện pháp áp dụng.">
+<title>Sổ xử phạt — Hồ sơ và thống kê</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#workspace">Đến nội dung đang làm</a>
+<header class="top">
+  <div class="window-brand"><span id="brand-icon" class="brand-icon" aria-hidden="true"></span><strong>Sổ xử phạt</strong></div>
+  <label class="global-search"><span id="search-icon" aria-hidden="true"></span><input id="global" placeholder="Tìm mã vụ, số biên bản, số quyết định, đối tượng…" aria-label="Tìm kiếm hồ sơ"><kbd>Ctrl K</kbd></label>
+  <button class="account" id="account" type="button"><span class="avatar">AH</span><span><strong>An Hòa</strong><small>Cán bộ ghi sổ</small></span></button>
+</header>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="unit"><strong>Đơn vị nghiệp vụ 01</strong><span>Phạm vi làm việc</span></div>
+    <nav id="navigation" aria-label="Điều hướng chính"></nav>
+    <div class="rail-footer"><span>Giao diện minh họa</span><button id="theme" class="ghost icon-button" aria-label="Đổi giao diện sáng hoặc tối" title="Đổi giao diện sáng hoặc tối"></button></div>
+  </aside>
+  <main id="workspace" class="workspace" tabindex="-1"></main>
+</div>
+<footer class="statusbar"><span><i></i> Dữ liệu minh họa</span><span>08/12/2026 · Giờ Việt Nam</span></footer>
+<div id="notice" class="notice" role="status" aria-live="polite"></div>
+<dialog id="overlay" aria-labelledby="overlay-title"></dialog>
+</body>
+</html>

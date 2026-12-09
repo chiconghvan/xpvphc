@@ -1,0 +1,24 @@
+[package]
+name = "so-xu-phat"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+description = "Quản lý xử phạt vi phạm hành chính"
+
+[dependencies]
+gpui-kit = "=0.13.0"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
