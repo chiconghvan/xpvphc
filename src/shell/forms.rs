@@ -1,11 +1,15 @@
 use crate::domain::{FieldError, parse_date};
 use chrono::NaiveDate;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, IndexPath,
     calendar::Date,
     date_picker::{DatePicker, DatePickerState},
     form::{Field, Form},
-    input::{Input, InputGroup, InputState, NumberInput, Textarea, TextareaState},
+    input::{
+        Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, InputState,
+        NumberInput, Textarea, TextareaState,
+    },
     select::{Select, SelectState},
 };
 use gpui_kit::prelude::*;
@@ -227,10 +231,21 @@ impl Fields {
             Control::Text(state) => {
                 let input = Input::new(state).id(spec.key).aria_label(label).w_full();
                 if error.is_some() {
+                    let message = error.expect("invalid input has a field error").message;
                     InputGroup::new(format!("{}-validation", spec.key))
                         .w_full()
                         .invalid(true)
                         .input(input)
+                        .addon(
+                            InputGroupAddon::new(format!("{}-error-addon", spec.key))
+                                .align(InputGroupAddonAlignment::InlineEnd)
+                                .child(
+                                    InputGroupButton::new(format!("{}-error-tooltip", spec.key))
+                                        .icon(IconName::CircleAlert)
+                                        .accessibility_label("Chi tiết lỗi trường nhập")
+                                        .tooltip(message),
+                                ),
+                        )
                         .into_any_element()
                 } else {
                     input.into_any_element()

@@ -22,6 +22,8 @@ pub enum StoreError {
     Database(#[from] rusqlite::Error),
     #[error("Tệp được chọn không phải cơ sở dữ liệu Quản lý XP VPHC hợp lệ.")]
     NotAppDatabase,
+    #[error("Đã có đối tượng sử dụng CCCD này.")]
+    DuplicateIdentity,
     #[error("Không đọc được nội dung hồ sơ.")]
     Encoding(#[from] serde_json::Error),
     #[error("Tệp tài liệu cần dung lượng từ 1 byte đến 32 MB.")]
@@ -42,7 +44,7 @@ impl LocalStore {
         let path = directory.join("quan-ly-xp-vphc.sqlite3");
         let mut db = open(&path)?;
         db.execute_batch("PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS subjects (id TEXT PRIMARY KEY, code TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS subjects (id TEXT PRIMARY KEY, code TEXT NOT NULL DEFAULT '', identity_number TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS cases (id TEXT PRIMARY KEY, code TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, case_id TEXT NOT NULL, payload BLOB NOT NULL);")?;
         migrate_business_codes(&mut db)?;
@@ -140,8 +142,23 @@ impl LocalStore {
     pub fn save_subject(&self, subject: Subject) -> Result<Subject> {
         validate_subject(&subject).map_err(StoreError::Invalid)?;
         let payload = serde_json::to_string(&subject)?;
-        open(&self.path)?.execute("INSERT INTO subjects(id,code,payload) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET code=excluded.code,payload=excluded.payload",
-            params![subject.id.to_string(), subject.code, payload])?;
+        let identity_number = match &subject.profile {
+            crate::domain::SubjectProfile::Individual(person) => person.identity_number.as_str(),
+            crate::domain::SubjectProfile::Organization(_) => "",
+        };
+        let db = open(&self.path)?;
+        if !identity_number.is_empty() {
+            let duplicate: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM subjects WHERE identity_number=?1 AND id<>?2)",
+                params![identity_number, subject.id.to_string()],
+                |row| row.get(0),
+            )?;
+            if duplicate {
+                return Err(StoreError::DuplicateIdentity);
+            }
+        }
+        db.execute("INSERT INTO subjects(id,code,identity_number,payload) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET code=excluded.code,identity_number=excluded.identity_number,payload=excluded.payload",
+            params![subject.id.to_string(), subject.code, identity_number, payload])?;
         Ok(subject)
     }
 
@@ -249,6 +266,7 @@ fn open(path: &Path) -> Result<Connection> {
 fn migrate_business_codes(db: &mut Connection) -> Result<()> {
     let tx = db.transaction()?;
     ensure_column(&tx, "subjects", "code")?;
+    ensure_column(&tx, "subjects", "identity_number")?;
     ensure_column(&tx, "cases", "code")?;
 
     let subject_rows = {
@@ -274,9 +292,13 @@ fn migrate_business_codes(db: &mut Connection) -> Result<()> {
             subject.code = next_unique_code("DT", &mut used_subject_codes);
         }
         let payload = serde_json::to_string(&subject)?;
+        let identity_number = match &subject.profile {
+            crate::domain::SubjectProfile::Individual(person) => person.identity_number.as_str(),
+            crate::domain::SubjectProfile::Organization(_) => "",
+        };
         tx.execute(
-            "UPDATE subjects SET code=?1,payload=?2 WHERE id=?3",
-            params![subject.code, payload, id],
+            "UPDATE subjects SET code=?1,identity_number=?2,payload=?3 WHERE id=?4",
+            params![subject.code, identity_number, payload, id],
         )?;
         subjects_by_id.insert(subject.id.to_string(), subject);
     }
@@ -320,7 +342,8 @@ fn migrate_business_codes(db: &mut Connection) -> Result<()> {
     }
     tx.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_subjects_code ON subjects(code);
-         CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_code ON cases(code);",
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_code ON cases(code);
+         CREATE INDEX IF NOT EXISTS idx_subjects_identity_number ON subjects(identity_number) WHERE identity_number<>'';",
     )?;
     tx.commit()?;
     Ok(())
@@ -432,5 +455,23 @@ mod tests {
         assert_eq!(store.subject_by_code(&subject.code).unwrap().id, subject.id);
         assert_eq!(store.case_by_code(&case.code).unwrap().id, case.id);
         assert_eq!(case.parties[0].subject_code, subject.code);
+    }
+
+    #[test]
+    fn rejects_a_second_individual_with_the_same_cccd() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let mut subject = demo::ledger().subjects.remove(0);
+        let duplicate = subject.clone();
+        store.save_subject(subject.clone()).unwrap();
+
+        subject.id = Id::new_v4();
+        subject.code = "DT-999999".into();
+        assert!(matches!(
+            store.save_subject(subject),
+            Err(StoreError::DuplicateIdentity)
+        ));
+
+        assert!(store.save_subject(duplicate).is_ok());
     }
 }

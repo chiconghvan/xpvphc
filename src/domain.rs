@@ -377,6 +377,19 @@ impl Ledger {
         self.cases.iter().find(|case| case.code == code)
     }
 
+    pub fn has_subject_identity_number(&self, identity_number: &str, except: Option<Id>) -> bool {
+        let identity_number = identity_number.trim();
+        !identity_number.is_empty()
+            && self.subjects.iter().any(|subject| {
+                Some(subject.id) != except
+                    && matches!(
+                        &subject.profile,
+                        SubjectProfile::Individual(person)
+                            if person.identity_number == identity_number
+                    )
+            })
+    }
+
     pub fn next_subject_code(&self) -> String {
         next_code(
             "DT",

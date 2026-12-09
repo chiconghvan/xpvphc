@@ -692,6 +692,14 @@ impl Shell {
             return;
         }
         let subject = draft.subject(cx);
+        if let SubjectProfile::Individual(person) = &subject.profile
+            && self
+                .ledger
+                .has_subject_identity_number(&person.identity_number, Some(subject.id))
+        {
+            self.reject_duplicate_identity(window, cx);
+            return;
+        }
         if let Err(errors) = validate_subject(&subject) {
             draft.errors = errors;
             self.scroll_to_top(window, cx);
@@ -707,6 +715,9 @@ impl Shell {
                     }
                     match result {
                         Ok(subject) => shell.subject_saved(subject, window, cx),
+                        Err(crate::store::StoreError::DuplicateIdentity) => {
+                            shell.reject_duplicate_identity(window, cx)
+                        }
                         Err(error) => shell.show_error(error.to_string(), window, cx),
                     }
                 },
@@ -717,6 +728,17 @@ impl Shell {
             let subject = subject;
             self.subject_saved(subject, window, cx);
         }
+    }
+
+    fn reject_duplicate_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.subject_draft {
+            draft.errors = vec![FieldError {
+                field: "person-id",
+                message: "Đã có đối tượng sử dụng CCCD này.",
+            }];
+            draft.fields.focus("person-id", window, cx);
+        }
+        self.scroll_to_top(window, cx);
     }
 
     fn subject_saved(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {

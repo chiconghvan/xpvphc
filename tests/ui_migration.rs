@@ -4,7 +4,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
-use so_xu_phat::domain::Ledger;
+use so_xu_phat::domain::{Ledger, SubjectProfile};
 use so_xu_phat::shell::{
     Shell,
     navigation::{CaseTab, Child, Page},
@@ -116,6 +116,39 @@ fn empty_record_prompts_for_a_subject_before_advancing(cx: &mut TestAppContext) 
         assert_eq!(shell.read(cx).active_child(), Some(Child::AddSubject));
         window.click("cancel-subject", cx);
         assert_eq!(shell.read(cx).active_child(), Some(Child::Record));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn duplicate_cccd_marks_the_person_identity_field_invalid(cx: &mut TestAppContext) {
+    let ledger = so_xu_phat::demo::ledger();
+    let identity_number = ledger
+        .subjects
+        .iter()
+        .find_map(|subject| match &subject.profile {
+            SubjectProfile::Individual(person) => Some(person.identity_number.clone()),
+            SubjectProfile::Organization(_) => None,
+        })
+        .unwrap();
+    let (window, _) = open_shell(cx, ledger, 1440.0);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let subjects_page = window
+            .within("sidebar")
+            .find_by_label(Page::Subjects.label());
+        let row = subjects_page.path()[subjects_page.path().len() - 2].clone();
+        window.within(row).click("sidebar-item", cx);
+        window.render_frame(cx);
+        window.click("add-subject", cx);
+        window.render_frame(cx);
+        window.click("person-id", cx);
+        window.input(&identity_number, cx);
+        window.click("save-subject", cx);
+        window.render_frame(cx);
+        assert!(window.find("person-id-validation").visible());
+        assert!(window.find("form-errors").visible());
     })
     .unwrap();
 }
