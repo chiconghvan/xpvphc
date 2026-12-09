@@ -47,6 +47,9 @@ const SUPPLEMENTARY: &[&str] = &[
     "Tước quyền sử dụng giấy phép, chứng chỉ hành nghề có thời hạn",
 ];
 const SPECS: &[F] = &[
+    F::new("case-name", "Tên vụ việc", Kind::Text)
+        .required()
+        .wide(),
     F::new("minutes-number", "Số biên bản", Kind::Text).required(),
     F::new("minutes-maker", "Người lập", Kind::Text).required(),
     F::new("minutes-date", "Ngày lập", Kind::Date).required(),
@@ -226,6 +229,7 @@ impl RecordDraft {
                 }
             };
             add("sector", case.sector.clone());
+            add("case-name", case.name.clone());
             add("violation-date", case.period.start.to_string());
             add(
                 "violation-end",
@@ -497,6 +501,8 @@ impl RecordDraft {
         let case = Case {
             id: self.id,
             code: self.code.clone(),
+            name: text("case-name"),
+            trashed: false,
             parties,
             period: Period {
                 start: date("violation-date").unwrap_or(fallback),
@@ -719,7 +725,7 @@ impl Shell {
             });
         let common = v_flex()
             .gap_3()
-            .child(fields.grid(["outcome", "sector"], 2, &draft.errors))
+            .child(fields.grid(["case-name", "outcome", "sector"], 2, &draft.errors))
             .child(
                 Checkbox::new("violation-range")
                     .label("Nhập khoảng thời gian")
@@ -791,6 +797,7 @@ impl Shell {
             .gap_3()
             .child(details([
                 ("Mã vụ việc", case.code.clone()),
+                ("Tên vụ việc", case.name.clone()),
                 (
                     "Mã đối tượng",
                     case.parties

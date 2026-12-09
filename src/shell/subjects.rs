@@ -14,6 +14,7 @@ use gpui_kit::component::{
     notification::Notification,
     radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
+    select::SearchableVec,
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -412,6 +413,7 @@ impl Shell {
                         }))
                         .into_any_element(),
                     text_cell(case.code.clone()),
+                    text_cell(case.display_name().to_owned()),
                     text_cell(case.period.display()),
                     text_cell(case.sector.clone()),
                     text_cell(case.outcome.label()),
@@ -473,6 +475,7 @@ impl Shell {
             small_table(
                 &[
                     ("Mã vụ việc", false),
+                    ("Tên vụ việc", false),
                     ("Ngày vi phạm", false),
                     ("Lĩnh vực", false),
                     ("Kết quả xử lý", false),
@@ -487,6 +490,7 @@ impl Shell {
             .gap_3()
             .child(details([("Mã đối tượng", subject.code.clone())]))
             .child(information)
+            .child(self.subject_documents(id, cx))
             .into_any_element();
         v_flex()
             .gap_4()
@@ -526,6 +530,133 @@ impl Shell {
             .child(information)
             .child(section("Vụ việc liên quan", list))
             .into_any_element()
+    }
+
+    fn subject_documents(&self, id: Id, cx: &Context<Self>) -> AnyElement {
+        let files = self
+            .local_store
+            .as_ref()
+            .and_then(|store| store.subject_files(id).ok())
+            .unwrap_or_default();
+        section(
+            "Tài liệu đối tượng",
+            v_flex()
+                .gap_2()
+                .child(
+                    Button::new("add-subject-file")
+                        .label("Thêm tài liệu…")
+                        .on_click(cx.listener(move |shell, _, window, cx| {
+                            shell.add_subject_file(id, window, cx)
+                        })),
+                )
+                .when(files.is_empty(), |view| {
+                    view.child(placeholder(
+                        "Chưa có tài liệu",
+                        "Tệp được lưu riêng trong thư mục hồ sơ đối tượng.",
+                    ))
+                })
+                .children(files.into_iter().map(|(file_id, name, relative)| {
+                    let path = self.local_store.as_ref().map(|store| {
+                        store
+                            .path()
+                            .parent()
+                            .unwrap_or(std::path::Path::new("."))
+                            .join(relative)
+                    });
+                    h_flex().justify_between().child(name).children(
+                        path.map(|source| {
+                            vec![
+                                Button::new(format!("export-subject-file-{file_id}"))
+                                    .label("Lưu tệp…")
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.export_subject_file(
+                                            source.clone(),
+                                            file_id,
+                                            window,
+                                            cx,
+                                        )
+                                    }))
+                                    .into_any_element(),
+                                Button::new(format!("delete-subject-file-{file_id}"))
+                                    .danger()
+                                    .label("Gỡ")
+                                    .on_click(cx.listener(move |shell, _, window, cx| {
+                                        shell.delete_subject_file(file_id, window, cx)
+                                    }))
+                                    .into_any_element(),
+                            ]
+                        })
+                        .into_iter()
+                        .flatten(),
+                    )
+                })),
+        )
+        .into_any_element()
+    }
+
+    fn add_subject_file(&mut self, subject_id: Id, window: &Window, cx: &Context<Self>) {
+        let Some(store) = self.local_store.clone() else {
+            return;
+        };
+        let selection = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Chọn tài liệu đối tượng".into()),
+        });
+        cx.spawn_in(window, async move |owner, cx| {
+            let Ok(Ok(Some(paths))) = selection.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = store.attach_subject_file(subject_id, &path);
+            owner
+                .update_in(cx, |shell, window, cx| match result {
+                    Ok(()) => cx.notify(),
+                    Err(error) => shell.show_error(error.to_string(), window, cx),
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn export_subject_file(
+        &mut self,
+        source: std::path::PathBuf,
+        _file_id: Id,
+        window: &Window,
+        cx: &Context<Self>,
+    ) {
+        let filename = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let destination = cx.prompt_for_new_path(std::path::Path::new("."), filename.as_deref());
+        cx.spawn_in(window, async move |owner, cx| {
+            let Ok(Ok(Some(path))) = destination.await else {
+                return;
+            };
+            let result = std::fs::copy(source, path).map(|_| ());
+            owner
+                .update_in(cx, |shell, window, cx| match result {
+                    Ok(()) => cx.notify(),
+                    Err(error) => shell.show_error(error.to_string(), window, cx),
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    fn delete_subject_file(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = self.local_store.clone() else {
+            return;
+        };
+        if let Err(error) = store.delete_subject_file(id) {
+            self.show_error(error.to_string(), window, cx);
+            return;
+        }
+        cx.notify();
     }
 
     pub(super) fn subject_preview(&self, cx: &Context<Self>) -> AnyElement {
@@ -780,6 +911,15 @@ impl Shell {
                 if let Some(draft) = &self.record {
                     draft.select_new_subject(&self.ledger, id, window, cx);
                 }
+            } else if self.page() == super::navigation::Page::NumberedDocuments {
+                self.numbering.case_subject.update(cx, |picker, cx| {
+                    picker.set_items(
+                        SearchableVec::new(super::subject_picker_options(&self.ledger)),
+                        window,
+                        cx,
+                    );
+                    picker.set_selected_value(&id, window, cx);
+                });
             } else if !was_edit {
                 self.open(Child::Subject(id), window, cx);
             }

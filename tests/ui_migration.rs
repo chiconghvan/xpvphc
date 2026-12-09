@@ -1,6 +1,6 @@
 use gpui_kit::base::Root;
 use gpui_kit::component::{ActiveTheme, WindowExt};
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
@@ -76,7 +76,12 @@ fn sidebar_and_settings_remain_available_at_minimum_width(cx: &mut TestAppContex
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("change-theme").is_none());
-        for page in [Page::Subjects, Page::Measures] {
+        for page in [
+            Page::Subjects,
+            Page::Measures,
+            Page::NumberedDocuments,
+            Page::Trash,
+        ] {
             let item = window.within("sidebar").find_by_label(page.label());
             assert!(item.visible());
             let row = item.path()[item.path().len() - 2].clone();
@@ -84,6 +89,15 @@ fn sidebar_and_settings_remain_available_at_minimum_width(cx: &mut TestAppContex
             assert_eq!(shell.read(cx).page(), page);
             if page == Page::Measures {
                 assert!(window.find("table").bounds().origin.y < px(200.0));
+            }
+            if page == Page::NumberedDocuments {
+                assert!(window.find("numbered-file").visible());
+                assert!(window.find("issue-numbered-document").visible());
+                window.click("quick-create-case", cx);
+                window.render_frame(cx);
+                assert!(window.find_by_label("Tên vụ việc mới").visible());
+                assert!(window.find("numbering-case-subject").visible());
+                assert!(window.find("numbering-add-subject").visible());
             }
         }
         window.click("nav-settings", cx);

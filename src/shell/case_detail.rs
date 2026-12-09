@@ -77,6 +77,14 @@ impl Shell {
                         .child(details([
                             ("Mã vụ việc", case.code.clone()),
                             (
+                                "Tên vụ việc",
+                                if case.name.is_empty() {
+                                    "Chưa đặt tên".into()
+                                } else {
+                                    case.name.clone()
+                                },
+                            ),
+                            (
                                 "Mã đối tượng",
                                 case.parties
                                     .iter()
@@ -198,7 +206,13 @@ impl Shell {
                     .gap_2()
                     .child(caption(
                         format!(
-                            "{}  ·  {}",
+                            "{}  ·  {}  ·  {}  ·  {}",
+                            case.code,
+                            if case.name.is_empty() {
+                                "Chưa đặt tên"
+                            } else {
+                                case.name.as_str()
+                            },
                             format_date(case.period.start),
                             case.party_names()
                         ),

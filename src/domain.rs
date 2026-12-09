@@ -320,6 +320,10 @@ pub struct Case {
     pub id: Id,
     #[serde(default)]
     pub code: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub trashed: bool,
     pub parties: Vec<SubjectSnapshot>,
     pub period: Period,
     pub location: String,
@@ -333,7 +337,28 @@ pub struct Case {
     pub attachments: Vec<Attachment>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NumberedDocument {
+    pub id: Id,
+    pub case_id: Id,
+    pub number: u64,
+    pub suffix: Option<char>,
+    pub issue_date: NaiveDate,
+    pub summary: String,
+    pub notes: String,
+    pub file_name: String,
+    pub relative_path: String,
+}
+
 impl Case {
+    pub fn display_name(&self) -> &str {
+        if self.name.trim().is_empty() {
+            "Chưa đặt tên"
+        } else {
+            &self.name
+        }
+    }
+
     pub fn decision(&self) -> Option<&Decision> {
         match &self.outcome {
             Outcome::Sanctioned(decision) => Some(decision),
@@ -532,6 +557,7 @@ fn validate_person(check: &mut Validation, person: &Person, representative: bool
 pub fn validate_case(case: &Case, ledger: &Ledger) -> Result<(), Vec<FieldError>> {
     let mut check = Validation::default();
     check.text("case-code", &case.code);
+    check.text("case-name", &case.name);
     let mut party_ids = HashSet::new();
     check.require(
         "subject",

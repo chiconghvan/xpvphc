@@ -397,6 +397,8 @@ fn sanctioned(
     Case {
         id: Id::from_u128(1000 + code),
         code: format!("VV-{code:06}"),
+        name: String::new(),
+        trashed: false,
         parties: vec![SubjectSnapshot::from(subject)],
         period: Period {
             start,
@@ -419,6 +421,8 @@ fn unsanctioned(code: u128, subject: &Subject, behavior: &str, sector: &str, day
     Case {
         id: Id::from_u128(1000 + code),
         code: format!("VV-{code:06}"),
+        name: String::new(),
+        trashed: false,
         parties: vec![SubjectSnapshot::from(subject)],
         period: Period { start, end: None },
         location: subject.address().into(),

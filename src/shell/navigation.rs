@@ -7,17 +7,27 @@ pub enum Page {
     Cases,
     Subjects,
     Measures,
+    NumberedDocuments,
+    Trash,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Self; 3] = [Self::Cases, Self::Subjects, Self::Measures];
+    pub const ALL: [Self; 5] = [
+        Self::Cases,
+        Self::Subjects,
+        Self::Measures,
+        Self::NumberedDocuments,
+        Self::Trash,
+    ];
 
     pub const fn icon(self) -> IconName {
         match self {
             Self::Cases => IconName::BookOpenText,
             Self::Subjects => IconName::Users,
             Self::Measures => IconName::Gavel,
+            Self::NumberedDocuments => IconName::FileText,
+            Self::Trash => IconName::Trash,
             Self::Settings => IconName::Settings,
         }
     }
@@ -27,6 +37,8 @@ impl Page {
             Self::Cases => "nav-cases",
             Self::Subjects => "nav-subjects",
             Self::Measures => "nav-measures",
+            Self::NumberedDocuments => "nav-numbered-documents",
+            Self::Trash => "nav-trash",
             Self::Settings => "nav-settings",
         }
     }
@@ -36,6 +48,8 @@ impl Page {
             Self::Cases => "Sổ vụ việc",
             Self::Subjects => "Đối tượng",
             Self::Measures => "Biện pháp áp dụng",
+            Self::NumberedDocuments => "Cấp số văn bản",
+            Self::Trash => "Thùng rác",
             Self::Settings => "Cài đặt",
         }
     }

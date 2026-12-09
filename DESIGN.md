@@ -17,3 +17,7 @@ Quản lý XP VPHC dùng GPUI Kit 0.13.0 với theme sáng và tối mặc đị
 - Root sở hữu Dialog, Sheet và Notification. Giữ hành vi Escape, focus lúc quay lại, điều hướng bằng bàn phím, trạng thái loading, disabled và empty. Chỉ hiển thị thao tác khả dụng theo điều kiện và quyền của ứng dụng.
 
 Bản HTML cũ được bảo quản dưới dạng [tư liệu lịch sử](docs/mockup/README.md). Giao diện hiện tại dùng ID cơ sở dữ liệu làm định danh nội bộ; các bảng hiển thị STT và thông tin nghiệp vụ.
+
+## Cấp số văn bản và tài liệu
+
+Sidebar có mục Cấp số văn bản và Thùng rác. Form cấp số tìm vụ việc theo mã, tên và đối tượng, cho phép tạo nhanh vụ việc theo tên, sau đó nhập số chính, số phụ, ngày, trích yếu, ghi chú và tệp. Danh sách văn bản cho phép mở hồ sơ liên quan, sửa thông tin cấp số và xóa lần cấp số cùng tệp. Tệp lưu dưới thư mục dữ liệu cạnh database, tách theo mã vụ việc hoặc mã đối tượng. Tên vụ việc là trường hiển thị và chỉnh sửa trong hồ sơ. Thùng rác giữ hồ sơ để khôi phục.

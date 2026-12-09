@@ -237,6 +237,8 @@ impl Example {
         Case {
             id: Id::from_u128(1000 + self.fixture_id),
             code: format!("VV-{:06}", self.fixture_id),
+            name: String::new(),
+            trashed: false,
             parties: vec![SubjectSnapshot::from(subject)],
             period: Period { start, end },
             location: subject.address().into(),
