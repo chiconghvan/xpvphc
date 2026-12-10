@@ -1,18 +1,20 @@
 use super::Shell;
-use super::widgets::{caption, scene_body, scene_header, section};
+use super::widgets::{scene_body, scene_header};
 use crate::domain::{DEFAULT_DOCUMENT_BOOK_ID, SECTORS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
     button::{Button, ButtonVariants},
-    form::{Field, Form},
     h_flex,
-    input::Input,
+    radio::{Radio, RadioGroup},
     tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, PathPromptOptions, SharedString, Window, div};
+use gpui_kit::{
+    AnyElement, Context, ExternalPaths, PathPromptOptions, SharedString, TestSupportExt, Window,
+    div, rems,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -103,128 +105,89 @@ impl Shell {
                     .display()
                     .to_string()
             });
-        let sectors = self
-            .settings
-            .sectors
-            .iter()
-            .enumerate()
-            .map(|(index, sector)| {
-                if self.editing_sector == Some(index) {
+        let tab = match self.settings_tab {
+            0 => v_flex()
+                .gap_3()
+                .child(
                     h_flex()
+                        .items_start()
                         .gap_2()
                         .flex_wrap()
-                        .w_full()
+                        .child(div().w(rems(9.)).child("Tệp đang dùng"))
                         .child(
-                            Input::new(&self.sector_input)
-                                .id("edit-sector-input")
-                                .w_full(),
-                        )
-                        .child(
-                            Button::new("save-sector-edit")
-                                .primary()
-                                .label("Lưu")
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.save_sector(Some(index), window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("cancel-sector-edit")
-                                .outline()
-                                .label("Hủy")
-                                .on_click(cx.listener(|shell, _, _, cx| {
-                                    shell.editing_sector = None;
-                                    cx.notify();
-                                })),
-                        )
-                        .into_any_element()
-                } else {
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .flex_basis(rems(14.))
+                                .gap_2()
+                                .child(div().min_w_0().child(database_file))
+                                .child(
+                                    super::widgets::file_drop_zone(
+                                        "database-drop",
+                                        "Một tệp cơ sở dữ liệu Sổ xử phạt",
+                                        cx,
+                                    )
+                                    .on_drop(cx.listener(
+                                        |shell, paths: &ExternalPaths, window, cx| {
+                                            shell.confirm_database_drop(paths.paths(), window, cx)
+                                        },
+                                    ))
+                                    .child(
+                                        Button::new("import-database-file")
+                                            .outline()
+                                            .icon(IconName::FolderOpen)
+                                            .label("Mở tệp SQLite…")
+                                            .on_click(cx.listener(|shell, _, window, cx| {
+                                                shell.choose_database_file(window, cx)
+                                            })),
+                                    ),
+                                ),
+                        ),
+                )
+                .child(
                     h_flex()
-                        .justify_between()
-                        .flex_wrap()
+                        .items_start()
                         .gap_2()
-                        .w_full()
-                        .child(div().flex_1().min_w_0().child(sector.clone()))
+                        .flex_wrap()
+                        .child(div().w(rems(9.)).child("Thư mục lưu trữ"))
                         .child(
-                            Button::new(format!("edit-sector-{index}"))
-                                .outline()
-                                .label("Sửa")
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.edit_sector(index, window, cx)
-                                })),
+                            div()
+                                .flex_1()
+                                .flex_basis(rems(14.))
+                                .min_w_0()
+                                .child(storage_directory),
                         )
                         .child(
-                            Button::new(format!("delete-sector-{index}"))
+                            Button::new("choose-storage-directory")
                                 .outline()
-                                .label("Xóa")
-                                .on_click(cx.listener(move |shell, _, window, cx| {
-                                    shell.delete_sector(index, window, cx)
+                                .icon(IconName::FolderOpen)
+                                .label("Chọn thư mục…")
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.choose_storage_directory(window, cx)
                                 })),
-                        )
-                        .into_any_element()
-                }
-            });
-        let body = match self.settings_tab {
-            0 => section(
-                "Lưu trữ cơ sở dữ liệu",
-                v_flex()
-                    .gap_2()
-                    .child(caption(format!("Tệp đang sử dụng: {database_file}"), cx))
-                    .child(
-                        Button::new("import-database-file")
-                            .outline()
-                            .icon(IconName::FolderOpen)
-                            .label("Chọn file database có sẵn…")
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.choose_database_file(window, cx)
-                            })),
-                    )
-                    .child(caption(storage_directory, cx))
-                    .child(
-                        Button::new("choose-storage-directory")
-                            .outline()
-                            .icon(IconName::FolderOpen)
-                            .label("Chọn thư mục…")
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.choose_storage_directory(window, cx)
+                        ),
+                )
+                .into_any_element(),
+            1 => h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(div().w(rems(9.)).child("Chế độ hiển thị"))
+                .child(
+                    div().id("settings-theme").test_support().child(
+                        RadioGroup::horizontal("settings-theme-options")
+                            .selected_index(Some(usize::from(dark)))
+                            .child(Radio::new("settings-theme-light").label("Sáng"))
+                            .child(Radio::new("settings-theme-dark").label("Tối"))
+                            .on_change(cx.listener(|shell, index: &usize, _, cx| {
+                                if (*index != 0) != cx.theme().is_dark() {
+                                    shell.toggle_theme(cx);
+                                }
                             })),
                     ),
-            )
-            .into_any_element(),
-            1 => section(
-                "Giao diện",
-                h_flex().gap_2().child(
-                    Button::new("settings-theme")
-                        .outline()
-                        .icon(if dark { IconName::Sun } else { IconName::Moon })
-                        .label(if dark {
-                            "Dùng giao diện sáng"
-                        } else {
-                            "Dùng giao diện tối"
-                        })
-                        .on_click(cx.listener(|shell, _, _, cx| shell.toggle_theme(cx))),
-                ),
-            )
-            .into_any_element(),
-            2 => section(
-                "Lĩnh vực xử phạt",
-                v_flex()
-                    .gap_2()
-                    .child(
-                        Form::vertical().columns(1).child(
-                            Field::new().label("Tên lĩnh vực").child(
-                                Input::new(&self.new_sector_input)
-                                    .id("new-sector-input")
-                                    .w_full(),
-                            ),
-                        ),
-                    )
-                    .child(Button::new("add-sector").label("Thêm lĩnh vực").on_click(
-                        cx.listener(|shell, _, window, cx| shell.save_sector(None, window, cx)),
-                    ))
-                    .child(v_flex().gap_1().children(sectors)),
-            )
-            .into_any_element(),
-            _ => self.render_document_books(cx),
+                )
+                .into_any_element(),
+            2 => self.render_catalog(false, cx),
+            _ => self.render_catalog(true, cx),
         };
         v_flex()
             .gap_2()
@@ -246,70 +209,16 @@ impl Shell {
                         if *tab == DOCUMENT_BOOKS_TAB {
                             shell.reload_document_books(cx);
                         }
+                        shell.refresh_catalogs(cx);
                         shell.scroll_to_top(window, cx);
                     })),
             )
-            .child(scene_body(&self.scroll, body))
+            .child(if self.settings_tab >= 2 {
+                tab
+            } else {
+                scene_body(&self.scroll, tab).into_any_element()
+            })
             .into_any_element()
-    }
-
-    fn edit_sector(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(sector) = self.settings.sectors.get(index).cloned() {
-            self.sector_input
-                .update(cx, |input, cx| input.set_value(sector, window, cx));
-            self.editing_sector = Some(index);
-            cx.notify();
-        }
-    }
-
-    fn save_sector(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let input = if index.is_some() {
-            &self.sector_input
-        } else {
-            &self.new_sector_input
-        };
-        let value = input.read(cx).value().trim().to_owned();
-        if value.is_empty() {
-            return;
-        }
-        if let Some(index) = index {
-            if self
-                .settings
-                .sectors
-                .iter()
-                .enumerate()
-                .any(|(other, sector)| other != index && sector.eq_ignore_ascii_case(&value))
-            {
-                return;
-            }
-            if let Some(sector) = self.settings.sectors.get_mut(index) {
-                *sector = value;
-            }
-        } else if !self
-            .settings
-            .sectors
-            .iter()
-            .any(|sector| sector.eq_ignore_ascii_case(&value))
-        {
-            self.settings.sectors.push(value);
-        }
-        self.editing_sector = None;
-        input.update(cx, |input, cx| input.set_value(String::new(), window, cx));
-        self.persist_settings(cx);
-        self.refresh_sector_options(window, cx);
-        cx.notify();
-    }
-
-    fn delete_sector(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.settings.sectors.len() {
-            self.settings.sectors.remove(index);
-            if self.settings.sectors.is_empty() {
-                self.settings.sectors.push("Khác".into());
-            }
-            self.persist_settings(cx);
-            self.refresh_sector_options(window, cx);
-            cx.notify();
-        }
     }
 
     pub(super) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -348,6 +257,57 @@ impl Shell {
         .detach();
     }
 
+    fn confirm_database_drop(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let [path] = paths else {
+            self.show_error("Chọn một tệp SQLite mỗi lần.", window, cx);
+            return;
+        };
+        if !path.is_file() {
+            self.show_error("Chọn tệp cơ sở dữ liệu SQLite.", window, cx);
+            return;
+        }
+        let path = path.clone();
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            let path = path.clone();
+            dialog
+                .title("Mở cơ sở dữ liệu này?")
+                .child(name.clone())
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("cancel-database-drop")
+                                .outline()
+                                .label("Hủy")
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            Button::new("accept-database-drop")
+                                .primary()
+                                .label("Mở tệp")
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = owner.update(cx, |shell, cx| {
+                                        shell.open_database_file(path.clone(), window, cx)
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
     fn choose_database_file(&mut self, window: &Window, cx: &mut Context<Self>) {
         let choice = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -377,8 +337,15 @@ impl Shell {
             Ok((store, ledger))
         }) {
             Ok((store, ledger)) => {
+                self.file_cleanup_pending = store.retry_case_file_cleanup().is_err();
                 self.local_store = Some(store);
+                self.ledger_generation = self.ledger_generation.wrapping_add(1);
+                self.subject_file_busy = None;
+                self.deleting_file = None;
+                self.trash_purge_busy = None;
+                self.subject_file_error = None;
                 self.ledger = ledger;
+                self.banner = None;
                 self.settings.active_database_file = Some(path);
                 self.persist_settings(cx);
                 self.refresh_lookups(cx);
@@ -421,8 +388,15 @@ impl Shell {
         });
         match result {
             Ok((store, ledger)) => {
+                self.file_cleanup_pending = store.retry_case_file_cleanup().is_err();
                 self.local_store = Some(store);
+                self.ledger_generation = self.ledger_generation.wrapping_add(1);
+                self.subject_file_busy = None;
+                self.deleting_file = None;
+                self.trash_purge_busy = None;
+                self.subject_file_error = None;
                 self.ledger = ledger;
+                self.banner = None;
                 self.settings.storage_directory = path;
                 self.settings.active_database_file = None;
                 self.persist_settings(cx);
@@ -445,12 +419,17 @@ impl Shell {
         cx.notify();
     }
 
-    fn refresh_sector_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn refresh_sector_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut values = vec![SharedString::from("Tất cả lĩnh vực")];
         values.extend(self.settings.sectors.iter().cloned().map(Into::into));
-        self.cases
-            .filter
-            .update(cx, |filter, cx| filter.set_items(values, window, cx));
-        self.refresh_table(super::navigation::Page::Cases, cx);
+        for page in [
+            super::navigation::Page::Cases,
+            super::navigation::Page::Trash,
+        ] {
+            self.lookup(page).filter.update(cx, |filter, cx| {
+                filter.set_items(values.clone(), window, cx)
+            });
+            self.refresh_table(page, cx);
+        }
     }
 }

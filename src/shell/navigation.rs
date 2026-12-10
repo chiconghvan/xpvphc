@@ -75,8 +75,8 @@ impl CaseTab {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Overview => "Tổng quan",
-            Self::Minutes => "Biên bản",
-            Self::Decision => "Quyết định",
+            Self::Minutes => "BB VPHC",
+            Self::Decision => "QĐ XPHC",
             Self::Documents => "Tài liệu",
         }
     }
@@ -125,6 +125,10 @@ pub struct Navigation {
 impl Navigation {
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    pub(super) fn children(&self) -> &[Child] {
+        &self.children
     }
 
     pub fn child(&self) -> Option<Child> {

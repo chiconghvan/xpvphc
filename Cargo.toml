@@ -9,9 +9,11 @@ description = "Quản lý xử phạt vi phạm hành chính"
 gpui-kit = "=0.13.0"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -21,7 +23,6 @@ embed-resource = "=3.0.12"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
-tempfile = "3"
 
 [profile.dev]
 debug = "line-tables-only"

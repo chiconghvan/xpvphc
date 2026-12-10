@@ -1,20 +1,25 @@
 use crate::domain::{FieldError, parse_date};
 use chrono::NaiveDate;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt;
 use gpui_kit::component::{
     ActiveTheme, Disableable, IndexPath,
     calendar::Date,
     date_picker::{DatePicker, DatePickerState},
     form::{Field, Form},
+    h_flex,
     input::{
         Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, InputState,
         NumberInput, Textarea, TextareaState,
     },
     select::{Select, SelectState},
+    v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Entity, Focusable, SharedString, Window, div};
-use std::collections::HashMap;
+use gpui_kit::{
+    AnyElement, App, Div, Entity, Focusable, ScrollHandle, SharedString, Window, div, rems,
+};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -32,6 +37,7 @@ pub struct FieldSpec {
     pub kind: Kind,
     pub required: bool,
     pub wide: bool,
+    width: Option<f32>,
 }
 
 impl FieldSpec {
@@ -42,6 +48,7 @@ impl FieldSpec {
             kind,
             required: false,
             wide: false,
+            width: None,
         }
     }
 
@@ -49,6 +56,11 @@ impl FieldSpec {
         self.required = true;
         self
     }
+    pub const fn compact(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     pub const fn wide(mut self) -> Self {
         self.wide = true;
         self
@@ -65,6 +77,7 @@ enum Control {
 
 pub struct Fields {
     controls: HashMap<&'static str, (FieldSpec, Control)>,
+    reveal: Rc<RefCell<Option<(&'static str, ScrollHandle)>>>,
 }
 
 impl Fields {
@@ -135,7 +148,10 @@ impl Fields {
                 (spec.key, (spec, control))
             })
             .collect();
-        Self { controls }
+        Self {
+            controls,
+            reveal: Rc::default(),
+        }
     }
 
     pub fn value(&self, key: &str, cx: &App) -> String {
@@ -204,15 +220,116 @@ impl Fields {
         }
     }
 
+    pub fn focus_error(
+        &self,
+        key: &'static str,
+        scroll: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.controls.contains_key(key) {
+            *self.reveal.borrow_mut() = Some((key, scroll.clone()));
+            self.focus(key, window, cx);
+        }
+    }
+
+    pub fn snapshot(&self, cx: &App) -> Vec<String> {
+        let mut keys = self.controls.keys().copied().collect::<Vec<_>>();
+        keys.sort_unstable();
+        keys.into_iter().map(|key| self.value(key, cx)).collect()
+    }
+
     pub fn grid(
         &self,
         keys: impl IntoIterator<Item = &'static str>,
         columns: usize,
         errors: &[FieldError],
-    ) -> Form {
-        Form::vertical().columns(columns).w_full().children(
-            keys.into_iter()
-                .map(|key| self.field(key, None, columns, errors)),
+    ) -> Div {
+        self.grid_with_disabled(keys, columns, errors, false)
+    }
+
+    pub fn grid_with_disabled(
+        &self,
+        keys: impl IntoIterator<Item = &'static str>,
+        columns: usize,
+        errors: &[FieldError],
+        disabled: bool,
+    ) -> Div {
+        self.layout(
+            keys.into_iter().map(|key| (key, None)),
+            columns,
+            errors,
+            disabled,
+        )
+    }
+
+    pub fn layout(
+        &self,
+        keys: impl IntoIterator<Item = (&'static str, Option<&'static str>)>,
+        columns: usize,
+        errors: &[FieldError],
+        disabled: bool,
+    ) -> Div {
+        v_flex().gap_3().w_full().child(
+            h_flex()
+                .items_start()
+                .flex_wrap()
+                .gap_3()
+                .w_full()
+                .children(keys.into_iter().map(|(key, label)| {
+                    let spec = self.controls[key].0;
+                    let width = spec.width.or(match spec.kind {
+                        Kind::Date | Kind::Number => Some(12.0),
+                        _ => None,
+                    });
+                    let field = self.wrap_for_reveal(
+                        key,
+                        Form::vertical()
+                            .child(self.field_with_disabled(key, label, 1, errors, disabled)),
+                    );
+                    if columns == 1 || spec.wide {
+                        div().w_full().min_w_0().child(
+                            div()
+                                .max_w_full()
+                                .when_some(width, |wrapper, width| wrapper.w(rems(width)))
+                                .child(field),
+                        )
+                    } else if let Some(width) = width {
+                        div().flex_none().max_w_full().w(rems(width)).child(field)
+                    } else {
+                        div().flex_1().flex_basis(rems(13.0)).min_w_0().child(field)
+                    }
+                })),
+        )
+    }
+
+    pub fn wrap_for_reveal(&self, key: &'static str, field: impl IntoElement) -> Div {
+        let reveal = self.reveal.clone();
+        div().relative().w_full().child(field).when(
+            reveal
+                .borrow()
+                .as_ref()
+                .is_some_and(|(target, _)| *target == key),
+            |wrapper| {
+                let reveal = self.reveal.clone();
+                wrapper.on_prepaint(move |field, window, _| {
+                    if let Some((_, scroll)) = reveal.borrow_mut().take() {
+                        window.on_next_frame(move |window, _| {
+                            let viewport = scroll.bounds();
+                            let offset = scroll.offset();
+                            let shift = if field.top() < viewport.top() {
+                                viewport.top() - field.top()
+                            } else if field.bottom() > viewport.bottom() {
+                                viewport.bottom() - field.bottom()
+                            } else {
+                                return;
+                            };
+                            scroll.set_offset(gpui_kit::point(offset.x, offset.y + shift));
+                            window.refresh();
+                        });
+                    }
+                })
+            },
         )
     }
 

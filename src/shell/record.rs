@@ -8,7 +8,6 @@ use gpui_kit::component::{
     Disableable, IndexPath, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
-    form::Form,
     h_flex,
     notification::Notification,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
@@ -17,8 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, SharedString, Subscription,
-    Window, div, point, px,
+    AnyElement, App, Context, Entity, Focusable, SharedString, Subscription, Window, div, point, px,
 };
 
 const STEPS: [&str; 3] = ["Đối tượng", "Hồ sơ xử phạt", "Xác nhận thông tin"];
@@ -49,7 +47,9 @@ const SPECS: &[F] = &[
     F::new("case-name", "Tên vụ việc", Kind::Text)
         .required()
         .wide(),
-    F::new("minutes-number", "Số biên bản", Kind::Text).required(),
+    F::new("minutes-number", "Số biên bản", Kind::Text)
+        .compact(16.0)
+        .required(),
     F::new("minutes-maker", "Người lập", Kind::Text).required(),
     F::new("minutes-date", "Ngày lập", Kind::Date).required(),
     F::new("minutes-location", "Địa điểm lập", Kind::Text).required(),
@@ -66,12 +66,9 @@ const SPECS: &[F] = &[
     F::new("violation-end", "Đến ngày", Kind::Date).required(),
     F::new("violation-location", "Địa điểm vi phạm", Kind::Text).required(),
     F::new("unit", "Cơ quan lưu hồ sơ", Kind::Text).required(),
-    F::new(
-        "detection-source",
-        "Nguồn phát hiện",
-        Kind::Select(DETECTION_SOURCES),
-    ),
-    F::new("decision-number", "Số quyết định", Kind::Text).required(),
+    F::new("decision-number", "Số quyết định", Kind::Text)
+        .compact(16.0)
+        .required(),
     F::new("decision-date", "Ngày ban hành", Kind::Date).required(),
     F::new("decision-issuer", "Cơ quan ban hành", Kind::Text).required(),
     F::new("decision-signer", "Người ký", Kind::Text).required(),
@@ -95,7 +92,7 @@ const SPECS: &[F] = &[
         Kind::Long,
     )
     .wide(),
-    F::new("outcome-reference", "Số văn bản liên quan", Kind::Text),
+    F::new("outcome-reference", "Số văn bản liên quan", Kind::Text).compact(16.0),
     F::new("outcome-basis", "Căn cứ và nội dung kết quả", Kind::Long)
         .required()
         .wide(),
@@ -165,6 +162,24 @@ pub struct RecordDraft {
 }
 
 impl RecordDraft {
+    pub(super) fn focus_name(&self, window: &mut Window, cx: &mut App) {
+        self.fields.focus("case-name", window, cx);
+    }
+
+    pub(super) fn snapshot(&self, cx: &App) -> Vec<String> {
+        let mut snapshot = self.fields.snapshot(cx);
+        snapshot.extend([
+            self.subject_picker
+                .read(cx)
+                .selected_value()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            self.has_minutes.to_string(),
+            self.range.to_string(),
+        ]);
+        snapshot
+    }
+
     pub fn new(
         ledger: &Ledger,
         selected: Option<Id>,
@@ -238,7 +253,6 @@ impl RecordDraft {
             );
             add("violation-location", case.location.clone());
             add("unit", case.unit.clone());
-            add("detection-source", case.detection_source.clone());
             add("behavior", case.behavior.clone());
             add("notes", case.notes.clone());
             if let Some(minutes) = &case.minutes {
@@ -344,7 +358,7 @@ impl RecordDraft {
         );
         Self {
             fields,
-            step: 0,
+            step: usize::from(source.is_some()),
             subject_picker,
             range: source.is_some_and(|case| case.period.end.is_some()),
             has_minutes: source.is_some_and(|case| case.minutes.is_some()),
@@ -509,7 +523,6 @@ impl RecordDraft {
             },
             location: text("violation-location"),
             unit: text("unit"),
-            detection_source: text("detection-source"),
             sector: text("sector"),
             behavior: if self.has_decision(cx) {
                 text("behavior")
@@ -582,14 +595,20 @@ impl Shell {
                 ))
             })
             .when(columns > 1, |body| body.child(stepper))
+            .when_some(super::widgets::form_errors(&draft.errors), |body, error| {
+                body.child(error)
+            })
             .child(content);
         let footer = super::widgets::form_footer(cx)
             .child(
                 Button::new("record-cancel")
+                    .mr_auto()
                     .outline()
                     .label("Hủy")
                     .disabled(draft.busy)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
+                    ),
             )
             .when(draft.step > 0, |footer| {
                 footer.child(
@@ -707,8 +726,8 @@ impl Shell {
                 view.child(fields.grid(
                     [
                         "minutes-number",
-                        "minutes-maker",
                         "minutes-date",
+                        "minutes-maker",
                         "minutes-location",
                         "minutes-violation-location",
                     ],
@@ -716,24 +735,13 @@ impl Shell {
                     &draft.errors,
                 ))
             });
-        let dates = Form::vertical()
-            .columns(columns)
-            .child(fields.field(
-                "violation-date",
-                if draft.range {
-                    Some("Từ ngày")
-                } else {
-                    None
-                },
-                columns,
-                &draft.errors,
-            ))
-            .when(draft.range, |form| {
-                form.child(fields.field("violation-end", None, columns, &draft.errors))
-            });
+        let date_keys = std::iter::once(("violation-date", draft.range.then_some("Từ ngày")))
+            .chain(draft.range.then_some(("violation-end", None)))
+            .chain(std::iter::once(("sector", None)));
+        let dates = fields.layout(date_keys, columns, &draft.errors, false);
         let common = v_flex()
             .gap_3()
-            .child(fields.grid(["outcome", "sector"], columns, &draft.errors))
+            .child(dates)
             .child(
                 Checkbox::new("violation-range")
                     .label("Nhập khoảng thời gian")
@@ -745,12 +753,7 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(dates)
-            .child(fields.grid(
-                ["violation-location", "unit", "detection-source"],
-                columns,
-                &draft.errors,
-            ));
+            .child(fields.grid(["violation-location", "unit"], columns, &draft.errors));
         let decision = if draft.has_decision(cx) {
             let mut keys = vec![
                 "decision-number",
@@ -789,10 +792,14 @@ impl Shell {
         v_flex()
             .gap_4()
             .child(fields.grid(["case-name"], columns, &draft.errors))
+            .child(common)
             .child(section("Biên bản vi phạm hành chính", minutes))
             .child(section(
-                "Quyết định xử phạt",
-                v_flex().gap_4().child(common).child(decision),
+                "Kết quả xử lý",
+                v_flex()
+                    .gap_4()
+                    .child(fields.grid(["outcome"], columns, &draft.errors))
+                    .child(decision),
             ))
             .into_any_element()
     }
@@ -901,11 +908,19 @@ impl Shell {
                     field: "subject",
                     message: "Cần chọn đối tượng vi phạm.",
                 }];
+                if !self.ledger.subjects.is_empty() {
+                    draft
+                        .subject_picker
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                }
                 self.scroll_to_top(window, cx);
             }
             0 => {
                 draft.errors.clear();
                 draft.step = 1;
+                draft.fields.focus("case-name", window, cx);
                 self.scroll_to_top(window, cx);
             }
             1 => match draft.collect(&self.ledger, cx) {
@@ -917,6 +932,20 @@ impl Shell {
                 }
                 Err(errors) => {
                     draft.errors = errors;
+                    if let Some(first) = draft.errors.first() {
+                        if first.field == "subject" {
+                            draft.step = 0;
+                            draft
+                                .subject_picker
+                                .read(cx)
+                                .focus_handle(cx)
+                                .focus(window, cx);
+                        } else {
+                            draft
+                                .fields
+                                .focus_error(first.field, &self.scroll, window, cx);
+                        }
+                    }
                     self.scroll_to_top(window, cx);
                 }
             },
@@ -977,7 +1006,9 @@ impl Shell {
         ) {
             let edited = matches!(self.navigation.child(), Some(Child::EditCase(_)));
             self.back(window, cx);
-            self.open(Child::Case(id, CaseTab::Overview), window, cx);
+            if !matches!(self.navigation.child(), Some(Child::Case(current, _)) if current == id) {
+                self.open(Child::Case(id, CaseTab::Overview), window, cx);
+            }
             window.push_notification(
                 Notification::success(if edited {
                     "Đã cập nhật vụ việc."
@@ -996,5 +1027,4 @@ impl Shell {
         self.content_focus.focus(window, cx);
         cx.notify();
     }
-
 }

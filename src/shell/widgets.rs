@@ -1,5 +1,6 @@
 use gpui_kit::component::{
     ActiveTheme,
+    alert::Alert,
     description_list::{DescriptionItem, DescriptionList},
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
@@ -9,7 +10,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Div, FontWeight, ScrollHandle, SharedString, Styled, div, rems};
+use gpui_kit::{
+    AnyElement, App, Div, ExternalPaths, FontWeight, ScrollHandle, SharedString, Stateful, Styled,
+    TestSupportExt, div, rems,
+};
 
 pub(super) fn scene_bar(cx: &App) -> Div {
     h_flex()
@@ -54,12 +58,22 @@ pub(super) fn scene_body(scroll: &ScrollHandle, content: impl IntoElement) -> im
         .child(div().min_w_0().pb_2().child(content))
 }
 
+pub(super) fn form_errors(errors: &[crate::domain::FieldError]) -> Option<AnyElement> {
+    errors.first().map(|error| {
+        div()
+            .id("form-errors")
+            .test_support()
+            .child(Alert::error("form-error-message", error.message))
+            .into_any_element()
+    })
+}
+
 pub(super) fn form_footer(cx: &App) -> Div {
     h_flex()
         .w_full()
         .flex_none()
         .flex_wrap()
-        .justify_end()
+        .justify_start()
         .gap_2()
         .py_2()
         .border_t_1()
@@ -140,6 +154,41 @@ pub fn small_table(
                 ))
             })),
         )
+}
+
+pub(super) fn file_drop_zone(id: &'static str, hint: &'static str, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let active_border = theme.primary;
+    let active_background = theme.muted;
+    v_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .p_2()
+        .border_1()
+        .border_color(theme.border)
+        .rounded(theme.radius)
+        .drag_over::<ExternalPaths>(move |style, _, _, _| {
+            style.border_color(active_border).bg(active_background)
+        })
+        .child("Kéo thả tệp vào đây")
+        .child(caption(hint, cx))
+}
+
+pub(super) fn validate_attachment(
+    paths: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, &'static str> {
+    let [path] = paths else {
+        return Err("Chọn một tệp mỗi lần.");
+    };
+    match path.metadata() {
+        Ok(metadata) if metadata.is_file() && (1..=32 * 1024 * 1024).contains(&metadata.len()) => {
+            Ok(path.clone())
+        }
+        Ok(_) => Err("Chọn tệp có dung lượng từ 1 byte đến 32 MB."),
+        Err(_) => Err("Không đọc được tệp đã chọn."),
+    }
 }
 
 pub fn text_cell(text: impl Into<SharedString>) -> AnyElement {

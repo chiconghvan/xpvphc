@@ -2,7 +2,10 @@ use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
-icon_assets!(LedgerIcons, [BookOpenText, Gavel, Pencil, Trash, Users]);
+icon_assets!(
+    LedgerIcons,
+    [BookOpenText, Download, Gavel, Pencil, Trash, Users]
+);
 
 pub struct LedgerAssets;
 
@@ -20,5 +23,33 @@ impl AssetSource for LedgerAssets {
         paths.sort_unstable();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_card_icons_are_embedded() {
+        for name in ["external-link", "download", "trash"] {
+            let svg = LedgerAssets
+                .load(&format!("icons/{name}.svg"))
+                .unwrap()
+                .unwrap();
+            assert!(std::str::from_utf8(&svg).unwrap().contains("<svg"));
+        }
+    }
+
+    #[test]
+    fn sidebar_toggle_icons_are_embedded() {
+        for name in ["menu", "panel-left-close"] {
+            assert!(
+                LedgerAssets
+                    .load(&format!("icons/{name}.svg"))
+                    .unwrap()
+                    .is_some()
+            );
+        }
     }
 }

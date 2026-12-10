@@ -407,7 +407,6 @@ fn sanctioned(
         location: subject.address().into(),
         unit: demo_unit().into(),
         sector: sector.into(),
-        detection_source: DETECTION_SOURCES[0].into(),
         behavior: behavior.into(),
         minutes,
         outcome,
@@ -428,7 +427,6 @@ fn unsanctioned(code: u128, subject: &Subject, behavior: &str, sector: &str, day
         location: subject.address().into(),
         unit: demo_unit().into(),
         sector: sector.into(),
-        detection_source: DETECTION_SOURCES[0].into(),
         behavior: behavior.into(),
         minutes: None,
         outcome: Outcome::Other {

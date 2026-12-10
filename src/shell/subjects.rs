@@ -1,7 +1,8 @@
 use super::Shell;
+use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec as F, Fields, Kind};
 use super::navigation::{CaseTab, Child};
-use super::widgets::{caption, details, placeholder, section, small_table, text_cell};
+use super::widgets::{details, placeholder, section, small_table, text_cell};
 use crate::domain::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -11,6 +12,7 @@ use gpui_kit::component::{
     collapsible::Collapsible,
     dialog::{DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle},
     h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
@@ -18,14 +20,14 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, TestSupportExt, Window, div, rems};
+use gpui_kit::{AnyElement, App, Context, ExternalPaths, TestSupportExt, Window, div, rems};
 
 const GENDERS: &[&str] = &["Nam", "Nữ", "Khác"];
 const ORG: &[F] = &[
     F::new("organization-name", "Tên tổ chức", Kind::Text)
         .required()
         .wide(),
-    F::new("enterprise-no", "Mã số doanh nghiệp", Kind::Text),
+    F::new("enterprise-no", "Mã số doanh nghiệp", Kind::Text).compact(12.0),
     F::new("organization-id", "Mã định danh tổ chức", Kind::Text),
     F::new("headquarters", "Địa chỉ trụ sở", Kind::Text).wide(),
     F::new("registration-no", "Số GCN đăng ký kinh doanh", Kind::Text),
@@ -96,6 +98,12 @@ fn person_specs(keys: [&'static str; 9], standard: bool, representative: bool) -
     ];
     std::array::from_fn(|i| {
         let field = F::new(keys[i], labels[i], kinds[i]);
+        let field = match i {
+            0 | 6 | 7 => field.wide(),
+            2 => field.compact(8.0),
+            3 | 8 => field.compact(12.0),
+            _ => field,
+        };
         if i == 0 || (standard && matches!(i, 1 | 2 | 3 | 6)) || (representative && i == 7) {
             field.required()
         } else {
@@ -138,6 +146,12 @@ pub struct SubjectDraft {
 }
 
 impl SubjectDraft {
+    pub(super) fn snapshot(&self, cx: &App) -> Vec<String> {
+        let mut snapshot = self.fields.snapshot(cx);
+        snapshot.extend([self.kind.label().to_owned(), self.has_delegate.to_string()]);
+        snapshot
+    }
+
     pub fn new(ledger: &Ledger, window: &mut Window, cx: &mut App) -> Self {
         Self::build(ledger, None, window, cx)
     }
@@ -290,7 +304,11 @@ impl Shell {
         let content = match draft.kind {
             SubjectKind::Individual => section(
                 "Thông tin cá nhân",
-                fields.grid(PERSON_KEYS, columns, &draft.errors),
+                fields.grid(
+                    [0, 1, 2, 8, 3, 4, 5, 6, 7].map(|index| PERSON_KEYS[index]),
+                    columns,
+                    &draft.errors,
+                ),
             )
             .into_any_element(),
             SubjectKind::Organization => {
@@ -359,14 +377,20 @@ impl Shell {
             .gap_4()
             .child(details([("Mã đối tượng", draft.code.clone())]))
             .child(groups)
+            .when_some(super::widgets::form_errors(&draft.errors), |body, error| {
+                body.child(error)
+            })
             .child(content);
         let footer = super::widgets::form_footer(cx)
             .child(
                 Button::new("cancel-subject")
+                    .mr_auto()
                     .outline()
                     .label("Hủy")
                     .disabled(draft.busy)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
+                    ),
             )
             .child(
                 Button::new("save-subject")
@@ -389,10 +413,20 @@ impl Shell {
         (body.into_any_element(), footer.into_any_element())
     }
 
-    pub(super) fn render_subject(&self, id: Id, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_subject(
+        &self,
+        id: Id,
+        width: gpui_kit::Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let Some(subject) = self.ledger.subject(id) else {
             return placeholder("Không tìm thấy đối tượng", "Hồ sơ có thể đã thay đổi.")
                 .into_any_element();
+        };
+        let columns = if width >= cx.theme().font_size * 37.0 {
+            2
+        } else {
+            1
         };
         let cases = self
             .ledger
@@ -422,46 +456,81 @@ impl Shell {
             .collect::<Vec<_>>();
         let information = match &subject.profile {
             SubjectProfile::Individual(person) => {
-                section("Thông tin cá nhân", person_details(person)).into_any_element()
+                section("Thông tin cá nhân", person_details(person).columns(columns))
+                    .into_any_element()
             }
-            SubjectProfile::Organization(org) => v_flex()
-                .gap_4()
-                .child(section(
-                    "Thông tin tổ chức",
-                    details([
-                        ("Tên tổ chức", org.name.clone()),
-                        ("Mã số doanh nghiệp", org.enterprise_number.clone()),
-                        ("Mã định danh", org.identifier.clone()),
-                        ("Địa chỉ trụ sở", org.headquarters.clone()),
-                        ("Số GCN", org.registration_no.clone()),
-                        (
-                            "Ngày cấp GCN",
-                            org.registration_issued_on
-                                .map_or(String::new(), format_date),
-                        ),
-                        ("Nơi cấp GCN", org.registration_issuer.clone()),
-                    ]),
-                ))
-                .child(section(
+            SubjectProfile::Organization(org) => {
+                let representative = section(
                     "Người đại diện",
                     v_flex()
                         .gap_2()
                         .child(person_details(&org.representative))
                         .child(details([("Chức vụ", org.representative_title.clone())])),
-                ))
-                .when_some(org.delegate.as_ref(), |view, person| {
-                    view.child(section(
-                        "Người được ủy quyền",
+                );
+                v_flex()
+                    .gap_3()
+                    .child(section(
+                        "Thông tin tổ chức",
                         v_flex()
                             .gap_2()
-                            .child(person_details(person))
+                            .child(
+                                details([
+                                    ("Mã số doanh nghiệp", org.enterprise_number.clone()),
+                                    (
+                                        "Ngày cấp GCN",
+                                        org.registration_issued_on
+                                            .map_or(String::new(), format_date),
+                                    ),
+                                    ("Mã định danh", org.identifier.clone()),
+                                    ("Số GCN", org.registration_no.clone()),
+                                ])
+                                .columns(columns),
+                            )
                             .child(details([
-                                ("Văn bản ủy quyền", org.authorization_no.clone()),
-                                ("Phạm vi", org.authorization_scope.clone()),
+                                ("Địa chỉ trụ sở", org.headquarters.clone()),
+                                ("Nơi cấp GCN", org.registration_issuer.clone()),
                             ])),
                     ))
-                })
-                .into_any_element(),
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .flex_wrap()
+                            .gap_3()
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .when(columns == 1, |item| {
+                                        item.flex_basis(gpui_kit::relative(1.0))
+                                    })
+                                    .child(representative),
+                            )
+                            .when_some(org.delegate.as_ref(), |row, person| {
+                                row.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when(columns == 1, |item| {
+                                            item.flex_basis(gpui_kit::relative(1.0))
+                                        })
+                                        .child(section(
+                                            "Người được ủy quyền",
+                                            v_flex().gap_2().child(person_details(person)).child(
+                                                details([
+                                                    (
+                                                        "Văn bản ủy quyền",
+                                                        org.authorization_no.clone(),
+                                                    ),
+                                                    ("Phạm vi", org.authorization_scope.clone()),
+                                                ]),
+                                            ),
+                                        )),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            }
         };
         let list = if cases.is_empty() {
             placeholder("Chưa có vụ việc", "Vụ việc đã ghi sổ sẽ xuất hiện tại đây.")
@@ -481,17 +550,11 @@ impl Shell {
             )
             .into_any_element()
         };
-        let information = v_flex()
-            .gap_3()
-            .child(details([("Mã đối tượng", subject.code.clone())]))
-            .child(information)
-            .child(self.subject_documents(id, cx))
-            .into_any_element();
         v_flex()
             .gap_4()
-            .child(caption(subject.kind().label(), cx))
             .child(information)
             .child(section("Vụ việc liên quan", list))
+            .child(self.subject_documents(id, cx))
             .into_any_element()
     }
 
@@ -502,16 +565,6 @@ impl Shell {
                 .gap_2()
                 .flex_wrap()
                 .child(
-                    Button::new("subject-record-case")
-                        .label("Ghi sổ vụ việc")
-                        .icon(IconName::Plus)
-                        .track_focus(&self.record_focus)
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.record_focus.focus(window, cx);
-                            shell.open(Child::Record, window, cx);
-                        })),
-                )
-                .child(
                     Button::new("edit-subject")
                         .label("Sửa")
                         .on_click(cx.listener(move |shell, _, window, cx| {
@@ -519,12 +572,34 @@ impl Shell {
                         })),
                 )
                 .child(
-                    Button::new("delete-subject")
+                    Button::new("subject-actions")
                         .outline()
-                        .label("Xóa")
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.confirm_delete_subject(id, window, cx);
-                        })),
+                        .icon(IconName::Ellipsis)
+                        .accessibility_label("Thao tác đối tượng")
+                        .tooltip("Thao tác đối tượng")
+                        .dropdown_menu({
+                            let owner = cx.weak_entity();
+                            move |menu, _, _| {
+                                let record_owner = owner.clone();
+                                let delete_owner = owner.clone();
+                                menu.item(PopupMenuItem::new("Ghi sổ vụ việc").on_click(
+                                    move |_, window, cx| {
+                                        let _ = record_owner.update(cx, |shell, cx| {
+                                            shell.open(Child::Record, window, cx)
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Xóa đối tượng…").danger().on_click(
+                                        move |_, window, cx| {
+                                            let _ = delete_owner.update(cx, |shell, cx| {
+                                                shell.confirm_delete_subject(id, window, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                            }
+                        }),
                 )
                 .into_any_element(),
         )
@@ -540,12 +615,39 @@ impl Shell {
             "Tài liệu đối tượng",
             v_flex()
                 .gap_2()
-                .child(
-                    Button::new("add-subject-file")
-                        .label("Thêm tài liệu…")
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.add_subject_file(id, window, cx)
-                        })),
+                .when(self.local_store.is_some(), |body| {
+                    body.child(
+                        super::widgets::file_drop_zone(
+                            "subject-file-drop",
+                            "Tệp từ 1 byte đến 32 MB",
+                            cx,
+                        )
+                        .on_drop(
+                            cx.listener(move |shell, paths: &ExternalPaths, window, cx| {
+                                shell.accept_subject_file(id, paths.paths(), window, cx)
+                            }),
+                        )
+                        .child(
+                            Button::new("add-subject-file")
+                                .label("Thêm tài liệu…")
+                                .loading(self.subject_file_busy == Some(id))
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.add_subject_file(id, window, cx)
+                                })),
+                        ),
+                    )
+                })
+                .when_some(
+                    self.subject_file_error
+                        .as_ref()
+                        .filter(|(subject, _)| *subject == id)
+                        .map(|(_, error)| error.clone()),
+                    |body, error| {
+                        body.child(gpui_kit::component::alert::Alert::error(
+                            "subject-file-error",
+                            error,
+                        ))
+                    },
                 )
                 .when(files.is_empty(), |view| {
                     view.child(placeholder(
@@ -554,38 +656,22 @@ impl Shell {
                     ))
                 })
                 .children(files.into_iter().map(|(file_id, name, relative)| {
-                    let path = self.local_store.as_ref().map(|store| {
-                        store
-                            .path()
-                            .parent()
-                            .unwrap_or(std::path::Path::new("."))
-                            .join(relative)
+                    let source = self.local_store.as_ref().map(|store| {
+                        FileSource::Path(
+                            store
+                                .path()
+                                .parent()
+                                .unwrap_or(std::path::Path::new("."))
+                                .join(relative),
+                        )
                     });
-                    h_flex().justify_between().child(name).children(
-                        path.map(|source| {
-                            vec![
-                                Button::new(format!("export-subject-file-{file_id}"))
-                                    .label("Lưu tệp…")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.export_subject_file(
-                                            source.clone(),
-                                            file_id,
-                                            window,
-                                            cx,
-                                        )
-                                    }))
-                                    .into_any_element(),
-                                Button::new(format!("delete-subject-file-{file_id}"))
-                                    .danger()
-                                    .label("Gỡ")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.delete_subject_file(file_id, window, cx)
-                                    }))
-                                    .into_any_element(),
-                            ]
-                        })
-                        .into_iter()
-                        .flatten(),
+                    self.file_card(
+                        format!("subject-file-{file_id}"),
+                        name,
+                        None,
+                        source,
+                        FileTarget::Subject(file_id),
+                        cx,
                     )
                 })),
         )
@@ -593,9 +679,10 @@ impl Shell {
     }
 
     fn add_subject_file(&mut self, subject_id: Id, window: &Window, cx: &Context<Self>) {
-        let Some(store) = self.local_store.clone() else {
+        if self.local_store.is_none() || self.subject_file_busy.is_some() {
             return;
-        };
+        }
+        let generation = self.ledger_generation;
         let selection = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: false,
@@ -606,54 +693,49 @@ impl Shell {
             let Ok(Ok(Some(paths))) = selection.await else {
                 return;
             };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let result = store.attach_subject_file(subject_id, &path);
             owner
-                .update_in(cx, |shell, window, cx| match result {
-                    Ok(()) => cx.notify(),
-                    Err(error) => shell.show_error(error.to_string(), window, cx),
+                .update_in(cx, |shell, window, cx| {
+                    if generation == shell.ledger_generation {
+                        shell.accept_subject_file(subject_id, &paths, window, cx);
+                    }
                 })
                 .ok();
         })
         .detach();
     }
 
-    fn export_subject_file(
+    fn accept_subject_file(
         &mut self,
-        source: std::path::PathBuf,
-        _file_id: Id,
-        window: &Window,
-        cx: &Context<Self>,
+        id: Id,
+        paths: &[std::path::PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let filename = source
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned());
-        let destination = cx.prompt_for_new_path(std::path::Path::new("."), filename.as_deref());
-        cx.spawn_in(window, async move |owner, cx| {
-            let Ok(Ok(Some(path))) = destination.await else {
-                return;
-            };
-            let result = std::fs::copy(source, path).map(|_| ());
-            owner
-                .update_in(cx, |shell, window, cx| match result {
-                    Ok(()) => cx.notify(),
-                    Err(error) => shell.show_error(error.to_string(), window, cx),
-                })
-                .ok();
-        })
-        .detach();
-    }
-
-    fn delete_subject_file(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.subject_file_busy.is_some() {
+            return;
+        }
         let Some(store) = self.local_store.clone() else {
             return;
         };
-        if let Err(error) = store.delete_subject_file(id) {
-            self.show_error(error.to_string(), window, cx);
-            return;
-        }
+        let path = match super::widgets::validate_attachment(paths) {
+            Ok(path) => path,
+            Err(error) => {
+                self.subject_file_error = Some((id, error.into()));
+                cx.notify();
+                return;
+            }
+        };
+        self.subject_file_busy = Some(id);
+        self.subject_file_error = None;
+        self.run_job(
+            move || store.attach_subject_file(id, &path),
+            move |shell, result, _, _| {
+                shell.subject_file_busy = None;
+                shell.subject_file_error = result.err().map(|error| (id, error.to_string().into()));
+            },
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -845,6 +927,11 @@ impl Shell {
         }
         if let Err(errors) = validate_subject(&subject) {
             draft.errors = errors;
+            if let Some(first) = draft.errors.first() {
+                draft
+                    .fields
+                    .focus_error(first.field, &self.scroll, window, cx);
+            }
             self.scroll_to_top(window, cx);
             return;
         }
@@ -879,7 +966,9 @@ impl Shell {
                 field: "person-id",
                 message: "Đã có đối tượng sử dụng CCCD này.",
             }];
-            draft.fields.focus("person-id", window, cx);
+            draft
+                .fields
+                .focus_error("person-id", &self.scroll, window, cx);
         }
         self.scroll_to_top(window, cx);
     }
@@ -919,7 +1008,10 @@ impl Shell {
             Some(Child::AddSubject | Child::EditSubject(_))
         ) {
             self.back(window, cx);
-            if self.navigation.child() == Some(Child::Record) {
+            if matches!(
+                self.navigation.child(),
+                Some(Child::Record | Child::EditCase(_))
+            ) {
                 if let Some(draft) = &self.record {
                     draft.select_new_subject(&self.ledger, id, window, cx);
                 }

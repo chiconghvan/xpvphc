@@ -15,13 +15,6 @@ pub const SECTORS: &[&str] = &[
     "Khác",
 ];
 
-pub const DETECTION_SOURCES: &[&str] = &[
-    "Kiểm tra trực tiếp",
-    "Phản ánh, kiến nghị",
-    "Hồ sơ chuyển đến",
-    "Khác",
-];
-
 pub const REMEDIES: &[&str] = &[
     "Khôi phục tình trạng ban đầu",
     "Phá dỡ công trình xây dựng vi phạm",
@@ -329,7 +322,6 @@ pub struct Case {
     pub location: String,
     pub unit: String,
     pub sector: String,
-    pub detection_source: String,
     pub behavior: String,
     pub minutes: Option<Minutes>,
     pub outcome: Outcome,

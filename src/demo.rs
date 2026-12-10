@@ -244,7 +244,6 @@ impl Example {
             location: subject.address().into(),
             unit: UNIT.into(),
             sector: self.sector.into(),
-            detection_source: DETECTION_SOURCES[0].into(),
             behavior: self.behavior.into(),
             minutes,
             outcome,

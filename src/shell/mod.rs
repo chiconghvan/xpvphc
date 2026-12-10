@@ -1,4 +1,6 @@
 mod case_detail;
+mod catalog;
+mod files;
 mod forms;
 pub mod navigation;
 mod numbered_documents;
@@ -7,6 +9,7 @@ pub mod settings;
 mod subjects;
 mod table;
 pub mod theme;
+mod trash;
 pub(crate) mod widgets;
 
 use crate::domain::{Id, Ledger, MeasureGroup, lookup_key, money};
@@ -15,25 +18,24 @@ use crate::{GoBack, HideLookupPreview, OpenSelectedRecord, ShowLookupPreview};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
+    ActiveTheme, Disableable, FocusTrapElement, IndexPath, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     dialog::{DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle},
     h_flex,
     resizable::{ResizableState, h_resizable, resizable_panel},
     scroll::ScrollableElement,
     select::{Select, SelectEvent, SelectItem, SelectState},
-    sidebar::{Sidebar, SidebarHeader, SidebarItem, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem, SidebarToggleButton},
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, Pixels, ScrollHandle,
-    SharedString, Subscription, TestSupportExt, Window, div, px, rems,
+    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton, Pixels,
+    ScrollHandle, SharedString, Subscription, TestSupportExt, Window, div, px, rems,
 };
-use gpui_kit::{Image, ImageFormat, img};
 use navigation::{CaseTab, Child, Navigation, Page};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use table::{Header, LedgerTable, Row};
 use widgets::{caption, details, placeholder, scene_header};
 
@@ -196,27 +198,40 @@ pub struct Shell {
     local_store: Option<LocalStore>,
     settings: settings::AppSettings,
     settings_tab: usize,
-    sector_input: Entity<InputState>,
-    new_sector_input: Entity<InputState>,
-    editing_sector: Option<usize>,
+    catalogs: catalog::Catalogs,
     ledger_generation: u64,
     record: Option<record::RecordDraft>,
     document_draft: Option<case_detail::DocumentDraft>,
+    document_focus: Option<(Id, FocusHandle)>,
+    opened_files: Option<Arc<tempfile::TempDir>>,
+    deleting_file: Option<files::FileTarget>,
     numbering: Option<numbered_documents::NumberingDraft>,
     numbered_documents: numbered_documents::NumberedDocuments,
     subject_draft: Option<subjects::SubjectDraft>,
+    subject_file_busy: Option<Id>,
+    subject_file_error: Option<(Id, SharedString)>,
     navigation: Navigation,
     selected_case: Option<Id>,
+    selected_trash: Option<Id>,
     selected_subject: Option<Id>,
     case_preview_open: bool,
+    trash_preview_open: bool,
     subject_preview_open: bool,
     case_panes: Entity<ResizableState>,
+    trash_panes: Entity<ResizableState>,
     subject_panes: Entity<ResizableState>,
     sidebar_panes: Entity<ResizableState>,
+    sidebar_collapsed: Option<bool>,
+    sidebar_toggle_focus: FocusHandle,
+    sidebar_overlay_focus: FocusHandle,
     cases: Lookup,
+    trash: Lookup,
+    file_cleanup_pending: bool,
+    trash_purge_busy: Option<Id>,
     subjects: Lookup,
     measures: Lookup,
     back_focus: Vec<FocusHandle>,
+    draft_baselines: Vec<Option<Vec<String>>>,
     preview_focus: FocusHandle,
     record_focus: FocusHandle,
     add_subject_focus: FocusHandle,
@@ -257,11 +272,12 @@ impl Shell {
             let owner = weak.clone();
             let table = cx.new(|cx| {
                 let mut delegate = LedgerTable::new(titles);
-                if matches!(page, Page::Cases | Page::Subjects) {
+                if matches!(page, Page::Cases | Page::Subjects | Page::Trash) {
                     delegate.on_click_row(move |cx| {
                         let _ = owner.update(cx, |shell, cx| {
                             let preview = match page {
                                 Page::Cases => &mut shell.case_preview_open,
+                                Page::Trash => &mut shell.trash_preview_open,
                                 _ => &mut shell.subject_preview_open,
                             };
                             if !*preview {
@@ -284,6 +300,17 @@ impl Shell {
         };
         let cases = lookup(
             Page::Cases,
+            CASE_COLS,
+            "Tìm mã/tên vụ việc, số biên bản, số quyết định hoặc đối tượng",
+            std::iter::once("Tất cả lĩnh vực".to_owned())
+                .chain(settings.sectors.iter().cloned())
+                .map(Into::into)
+                .collect(),
+            window,
+            cx,
+        );
+        let trash = lookup(
+            Page::Trash,
             CASE_COLS,
             "Tìm mã/tên vụ việc, số biên bản, số quyết định hoặc đối tượng",
             std::iter::once("Tất cả lĩnh vực".to_owned())
@@ -316,32 +343,53 @@ impl Shell {
             cx,
         );
 
-        let sector_input = cx.new(|cx| InputState::new(window, cx));
-        let new_sector_input = cx.new(|cx| InputState::new(window, cx));
+        let catalogs = catalog::Catalogs::new(window, cx);
         let rem = cx.theme().font_size;
         let docked = preview_max_width(workspace_width(window.viewport_size().width, rem), rem)
             >= rem * PREVIEW_MIN_REM;
         let mut shell = Self {
-            selected_case: ledger.cases.first().map(|case| case.id),
+            selected_case: ledger
+                .cases
+                .iter()
+                .find(|case| !case.trashed)
+                .map(|case| case.id),
+            selected_trash: ledger
+                .cases
+                .iter()
+                .find(|case| case.trashed)
+                .map(|case| case.id),
+            trash_preview_open: docked && ledger.cases.iter().any(|case| case.trashed),
+            trash_panes: cx.new(|_| ResizableState::default()),
+            trash_purge_busy: None,
+            file_cleanup_pending: local_store
+                .as_ref()
+                .is_some_and(|store| store.retry_case_file_cleanup().is_err()),
+            trash,
             selected_subject: ledger.subjects.first().map(|subject| subject.id),
             case_preview_open: docked && !ledger.cases.is_empty(),
             subject_preview_open: docked && !ledger.subjects.is_empty(),
             case_panes: cx.new(|_| ResizableState::default()),
             subject_panes: cx.new(|_| ResizableState::default()),
             sidebar_panes: cx.new(|_| ResizableState::default()),
+            sidebar_collapsed: None,
+            sidebar_toggle_focus: cx.focus_handle().tab_stop(true),
+            sidebar_overlay_focus: cx.focus_handle(),
             ledger,
             local_store,
             settings,
             settings_tab: 0,
-            sector_input,
-            new_sector_input,
-            editing_sector: None,
+            catalogs,
             ledger_generation: 0,
             record: None,
             document_draft: None,
+            document_focus: None,
+            opened_files: None,
+            deleting_file: None,
             numbering: None,
             numbered_documents: numbered_documents::NumberedDocuments::new(window, cx),
             subject_draft: None,
+            subject_file_busy: None,
+            subject_file_error: None,
             navigation: Navigation::default(),
             cases,
             subjects,
@@ -349,6 +397,7 @@ impl Shell {
             demo,
             banner: None,
             back_focus: Vec::new(),
+            draft_baselines: Vec::new(),
             content_focus: cx.focus_handle(),
             preview_focus: cx.focus_handle().tab_stop(true),
             record_focus: cx.focus_handle().tab_stop(true),
@@ -357,7 +406,7 @@ impl Shell {
             subscriptions: Vec::new(),
         };
         shell.subscribe(window, cx);
-        for page in [Page::Cases, Page::Subjects, Page::Measures] {
+        for page in [Page::Cases, Page::Subjects, Page::Measures, Page::Trash] {
             shell.refresh_table(page, cx);
         }
         shell
@@ -365,7 +414,7 @@ impl Shell {
 
     fn subscribe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.subscribe_numbered_documents(window, cx);
-        for page in [Page::Cases, Page::Subjects, Page::Measures] {
+        for page in [Page::Cases, Page::Subjects, Page::Measures, Page::Trash] {
             let lookup = self.lookup(page);
             self.subscriptions.push(cx.subscribe_in(
                 &lookup.search,
@@ -385,7 +434,7 @@ impl Shell {
                 },
             ));
         }
-        for page in [Page::Cases, Page::Subjects, Page::Measures] {
+        for page in [Page::Cases, Page::Subjects, Page::Measures, Page::Trash] {
             let table = self.lookup(page).table.clone();
             self.subscriptions.push(cx.subscribe_in(
                 &table,
@@ -410,6 +459,10 @@ impl Shell {
                         Page::Cases if shell.selected_case != Some(id) => {
                             shell.selected_case = Some(id);
                             shell.case_preview_open = true;
+                        }
+                        Page::Trash if shell.selected_trash != Some(id) => {
+                            shell.selected_trash = Some(id);
+                            shell.trash_preview_open = true;
                         }
                         Page::Subjects if shell.selected_subject != Some(id) => {
                             shell.selected_subject = Some(id);
@@ -441,6 +494,7 @@ impl Shell {
     fn lookup(&self, page: Page) -> &Lookup {
         match page {
             Page::Cases => &self.cases,
+            Page::Trash => &self.trash,
             Page::Subjects => &self.subjects,
             Page::Measures => &self.measures,
             _ => unreachable!("only the three lookup pages have a table"),
@@ -471,16 +525,23 @@ impl Shell {
         {
             self.selected_subject = rows.first().map(|row| row.target);
         }
-        let selected = self.selected_case;
+        if page == Page::Trash
+            && !rows
+                .iter()
+                .any(|row| Some(row.target) == self.selected_trash)
+        {
+            self.selected_trash = rows.first().map(|row| row.target);
+        }
+        let selected = match page {
+            Page::Trash => self.selected_trash,
+            Page::Subjects => self.selected_subject,
+            _ => self.selected_case,
+        };
         table.update(cx, |table, cx| {
             table.delegate_mut().rows = rows;
             table.refresh(cx);
-            if page == Page::Cases || page == Page::Subjects {
-                let target = if page == Page::Cases {
-                    selected
-                } else {
-                    self.selected_subject
-                };
+            if matches!(page, Page::Cases | Page::Subjects | Page::Trash) {
+                let target = selected;
                 let selected_index = table
                     .delegate()
                     .rows
@@ -504,12 +565,12 @@ impl Shell {
             cells: cells.into_iter().map(Into::into).collect(),
         };
         match page {
-            Page::Cases => self
+            Page::Cases | Page::Trash => self
                 .ledger
                 .cases
                 .iter()
                 .filter(|case| {
-                    !case.trashed
+                    case.trashed == (page == Page::Trash)
                         && (filter == 0
                             || self
                                 .settings
@@ -628,7 +689,7 @@ impl Shell {
 
     fn activate_row(&mut self, page: Page, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         match page {
-            Page::Cases => self.open(Child::Case(id, CaseTab::Overview), window, cx),
+            Page::Cases | Page::Trash => self.open(Child::Case(id, CaseTab::Overview), window, cx),
             Page::Subjects => self.open(Child::Subject(id), window, cx),
             Page::Measures => self.open(Child::Case(id, CaseTab::Decision), window, cx),
             _ => {}
@@ -637,7 +698,7 @@ impl Shell {
     }
 
     fn refresh_lookups(&mut self, cx: &mut Context<Self>) {
-        for page in [Page::Cases, Page::Subjects, Page::Measures] {
+        for page in [Page::Cases, Page::Subjects, Page::Measures, Page::Trash] {
             self.refresh_table(page, cx);
         }
     }
@@ -690,6 +751,9 @@ impl Shell {
                 ));
             }
             Child::EditCase(id) => {
+                if self.ledger.case(id).is_none_or(|case| case.trashed) {
+                    return;
+                }
                 if let Some(case) = self.ledger.case(id).cloned() {
                     self.record = Some(record::RecordDraft::from_case(
                         &self.ledger,
@@ -729,10 +793,16 @@ impl Shell {
                 .focused(cx)
                 .unwrap_or_else(|| self.content_focus.clone()),
         );
+        self.draft_baselines.push(self.form_snapshot(child, cx));
         self.navigation.open(child);
         self.banner = None;
         self.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
         self.content_focus.focus(window, cx);
+        if let Child::EditCase(_) = child
+            && let Some(draft) = &self.record
+        {
+            draft.focus_name(window, cx);
+        }
         cx.notify();
     }
 
@@ -742,10 +812,10 @@ impl Shell {
         }
 
         if let Some(closed) = self.navigation.back() {
+            self.draft_baselines.pop();
             match closed {
                 Child::Record | Child::EditCase(_) => self.record = None,
-                Child::AddSubject => self.subject_draft = None,
-                Child::EditSubject(_) => self.subject_draft = None,
+                Child::AddSubject | Child::EditSubject(_) => self.subject_draft = None,
                 Child::NumberDocument | Child::EditNumberedDocument => self.numbering = None,
                 _ => {}
             }
@@ -756,6 +826,87 @@ impl Shell {
             }
             cx.notify();
         }
+    }
+
+    fn form_snapshot(&self, child: Child, cx: &gpui_kit::App) -> Option<Vec<String>> {
+        match child {
+            Child::Record | Child::EditCase(_) => {
+                self.record.as_ref().map(|draft| draft.snapshot(cx))
+            }
+            Child::AddSubject | Child::EditSubject(_) => {
+                self.subject_draft.as_ref().map(|draft| draft.snapshot(cx))
+            }
+            Child::NumberDocument | Child::EditNumberedDocument => {
+                self.numbering.as_ref().map(|draft| draft.snapshot(cx))
+            }
+            _ => None,
+        }
+    }
+
+    fn leave(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = page else {
+            self.back(window, cx);
+            return;
+        };
+        if self.sidebar_overlay_open(window, cx) {
+            self.sidebar_collapsed = None;
+        }
+        self.navigation.select(page);
+        self.numbering = None;
+        if matches!(page, Page::NumberedDocuments | Page::Trash) {
+            self.reload_numbered_documents(None, cx);
+        } else if page == Page::Settings && self.settings_tab == settings::DOCUMENT_BOOKS_TAB {
+            self.reload_document_books(cx);
+            self.refresh_catalogs(cx);
+        }
+        self.back_focus.clear();
+        self.draft_baselines.clear();
+        self.record = None;
+        self.subject_draft = None;
+        self.banner = None;
+        self.scroll_to_top(window, cx);
+    }
+
+    fn request_leave(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form_busy() {
+            return;
+        }
+        let changed = self
+            .navigation
+            .children()
+            .iter()
+            .zip(&self.draft_baselines)
+            .rev()
+            .take(if page.is_some() { usize::MAX } else { 1 })
+            .any(|(child, baseline)| self.form_snapshot(*child, cx) != *baseline);
+        if !changed {
+            self.leave(page, window, cx);
+            return;
+        }
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let owner = owner.clone();
+            dialog.title("Bỏ thay đổi chưa lưu?").footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("keep-editing")
+                            .outline()
+                            .label("Tiếp tục nhập")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("discard-form")
+                            .danger()
+                            .label("Bỏ thay đổi")
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = owner.update(cx, |shell, cx| shell.leave(page, window, cx));
+                            }),
+                    ),
+            )
+        });
     }
 
     pub fn page(&self) -> Page {
@@ -772,6 +923,7 @@ impl Shell {
         self.record.as_ref().is_some_and(|draft| draft.busy)
             || self.subject_draft.as_ref().is_some_and(|draft| draft.busy)
             || self.numbering.as_ref().is_some_and(|draft| draft.busy)
+            || self.document_draft.as_ref().is_some_and(|draft| draft.busy)
     }
 
     fn sidebar(
@@ -789,22 +941,8 @@ impl Shell {
                 .active(page == self.navigation.page())
                 .disable(busy)
                 .collapsed(compact)
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.navigation.select(page);
-                    shell.numbering = None;
-                    if page == Page::NumberedDocuments {
-                        shell.reload_numbered_documents(None, cx);
-                    } else if page == Page::Settings
-                        && shell.settings_tab == settings::DOCUMENT_BOOKS_TAB
-                    {
-                        shell.reload_document_books(cx);
-                    }
-                    shell.back_focus.clear();
-                    shell.record = None;
-                    shell.subject_draft = None;
-                    shell.banner = None;
-                    shell.scroll.set_offset(gpui_kit::point(px(0.0), px(0.0)));
-                    cx.notify();
+                .on_click(cx.listener(move |shell, _, window, cx| {
+                    shell.request_leave(Some(page), window, cx)
                 }))
         };
         Sidebar::new("sidebar")
@@ -812,6 +950,7 @@ impl Shell {
             .min_w_0()
             .h_full()
             .flex_none()
+            .collapsible(true)
             .collapsed(compact)
             .header(self.sidebar_header(compact, cx))
             .child(SidebarMenu::new().children(Page::ALL.into_iter().map(item)))
@@ -825,40 +964,73 @@ impl Shell {
             )
     }
 
-    fn sidebar_header(&self, compact: bool, cx: &gpui_kit::App) -> SidebarHeader {
-        static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-        let icon = ICON.get_or_init(|| {
-            Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../assets/legal-case.png").to_vec(),
-            ))
+    fn sidebar_overlay_open(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.sidebar_collapsed == Some(false)
+            && compact_sidebar(window.viewport_size().width, cx.theme().font_size)
+    }
+
+    fn close_sidebar_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = None;
+        self.sidebar_toggle_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn sidebar_header(&self, collapsed: bool, cx: &Context<Self>) -> impl IntoElement {
+        let toggle = cx.listener(move |shell, _, window, cx| {
+            let collapse = !collapsed;
+            let auto_collapse = compact_sidebar(window.viewport_size().width, cx.theme().font_size);
+            shell.sidebar_collapsed = (collapse != auto_collapse).then_some(collapse);
+            if !collapse && auto_collapse {
+                shell.sidebar_overlay_focus.focus(window, cx);
+            } else {
+                shell.sidebar_toggle_focus.focus(window, cx);
+            }
+            cx.notify();
         });
-        SidebarHeader::new()
-            .justify_start()
-            .px_1()
-            .gap_2()
-            .child(img(icon.clone()).size_12().flex_shrink_0())
-            .when(!compact, |header| {
-                header.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child("Quản lý XP VPHC"),
-                        )
-                        .child(caption(format!("v{}", env!("CARGO_PKG_VERSION")), cx)),
+        // SidebarHeader highlights its entire row on hover. This header's
+        // only interactive element is the toggle button.
+        let header = h_flex()
+            .id("sidebar-heading")
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap_2();
+        if collapsed {
+            header.justify_center().child(
+                Button::new("collapse")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Menu)
+                    .tooltip("Mở rộng thanh bên")
+                    .accessibility_label("Mở rộng thanh bên")
+                    .aria_expanded(false)
+                    .track_focus(&self.sidebar_toggle_focus)
+                    .on_click(toggle),
+            )
+        } else {
+            header
+                .child(
+                    SidebarToggleButton::new()
+                        .collapsed(collapsed)
+                        .accessibility_label("Thu gọn thanh bên")
+                        .on_click(toggle),
                 )
-            })
+                .child(
+                    div()
+                        .id("app-title")
+                        .test_support()
+                        .aria_label("QL XPHC")
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child("QL XPHC"),
+                )
+        }
     }
 
     fn lookup_toolbar(&self, page: Page, narrow: bool, cx: &Context<Self>) -> impl IntoElement {
         let lookup = self.lookup(page);
         let filter_label = match page {
-            Page::Cases => "Lĩnh vực",
+            Page::Cases | Page::Trash => "Lĩnh vực",
             Page::Subjects => "Loại đối tượng",
             _ => "Nhóm biện pháp",
         };
@@ -876,7 +1048,7 @@ impl Shell {
                             .small()
                             .id(format!("lookup-input-{}", page.id()))
                             .aria_label(match page {
-                                Page::Cases => "Tìm vụ việc",
+                                Page::Cases | Page::Trash => "Tìm vụ việc",
                                 Page::Subjects => "Tìm đối tượng",
                                 _ => "Tìm biện pháp",
                             }),
@@ -900,6 +1072,18 @@ impl Shell {
                         .on_click(
                             cx.listener(|shell, _, window, cx| shell.show_case_preview(window, cx)),
                         ),
+                )
+            })
+            .when(page == Page::Trash && !self.trash_preview_open, |toolbar| {
+                toolbar.child(
+                    Button::new("show-trash-preview")
+                        .small()
+                        .outline()
+                        .label("Xem nhanh")
+                        .disabled(self.selected_trash.is_none())
+                        .on_click(cx.listener(|shell, _, window, cx| {
+                            shell.set_trash_preview(true, window, cx)
+                        })),
                 )
             })
             .when(
@@ -928,7 +1112,7 @@ impl Shell {
         let lookup = self.lookup(page);
         let count = lookup.table.read(cx).delegate().rows.len();
         let name = match page {
-            Page::Cases => "vụ việc",
+            Page::Cases | Page::Trash => "vụ việc",
             Page::Subjects => "đối tượng",
             _ => "biện pháp",
         };
@@ -960,21 +1144,33 @@ impl Shell {
                     .on_action(
                         cx.listener(move |shell, _: &ShowLookupPreview, window, cx| match page {
                             Page::Cases => shell.show_case_preview(window, cx),
+                            Page::Trash => shell.set_trash_preview(true, window, cx),
                             Page::Subjects => shell.show_subject_preview(window, cx),
                             _ => {}
                         }),
                     )
-                    .child(if count == 0 {
-                        placeholder(
-                            "Không có kết quả",
-                            "Thay đổi từ khóa hoặc bộ lọc để tìm lại.",
-                        )
-                        .into_any_element()
-                    } else {
-                        DataTable::new(&lookup.table)
-                            .accessibility_label(title)
+                    .child(
+                        if count == 0
+                            && page == Page::Trash
+                            && !self.ledger.cases.iter().any(|case| case.trashed)
+                        {
+                            placeholder(
+                                "Thùng rác trống",
+                                "Vụ việc chuyển vào Thùng rác sẽ xuất hiện tại đây.",
+                            )
                             .into_any_element()
-                    }),
+                        } else if count == 0 {
+                            placeholder(
+                                "Không có kết quả",
+                                "Thay đổi từ khóa hoặc bộ lọc để tìm lại.",
+                            )
+                            .into_any_element()
+                        } else {
+                            DataTable::new(&lookup.table)
+                                .accessibility_label(title)
+                                .into_any_element()
+                        },
+                    ),
             )
             .child(caption(format!("{count} {name}"), cx))
     }
@@ -1075,8 +1271,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn case_preview(&self, cx: &Context<Self>) -> impl IntoElement {
-        let body = match self.selected_case.and_then(|id| self.ledger.case(id)) {
+    fn case_preview(&self, page: Page, cx: &Context<Self>) -> impl IntoElement {
+        let trash = page == Page::Trash;
+        let selected = if trash {
+            self.selected_trash
+        } else {
+            self.selected_case
+        };
+        let body = match selected.and_then(|id| self.ledger.case(id)) {
             Some(case) => {
                 let id = case.id;
                 v_flex()
@@ -1092,28 +1294,30 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(case.code.clone()),
                             )
-                            .child(
-                                Button::new("preview-edit-case")
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Pencil)
-                                    .accessibility_label("Sửa vụ việc")
-                                    .tooltip("Sửa vụ việc")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.open(Child::EditCase(id), window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("preview-delete-case")
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Trash)
-                                    .accessibility_label("Xóa vụ việc")
-                                    .tooltip("Xóa vụ việc")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.confirm_delete_case(id, window, cx)
-                                    })),
-                            ),
+                            .when(!trash, |row| {
+                                row.child(
+                                    Button::new("preview-edit-case")
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::Pencil)
+                                        .accessibility_label("Sửa vụ việc")
+                                        .tooltip("Sửa vụ việc")
+                                        .on_click(cx.listener(move |shell, _, window, cx| {
+                                            shell.open(Child::EditCase(id), window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("preview-delete-case")
+                                        .small()
+                                        .ghost()
+                                        .icon(IconName::Trash)
+                                        .accessibility_label("Xóa vụ việc")
+                                        .tooltip("Xóa vụ việc")
+                                        .on_click(cx.listener(move |shell, _, window, cx| {
+                                            shell.confirm_delete_case(id, window, cx)
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         Button::new("open-case")
@@ -1163,6 +1367,10 @@ impl Shell {
                         ])
                         .label_width(rems(8.0)),
                     )
+                    .when_some(self.preview_documents(case, cx), |body, documents| {
+                        body.child(documents)
+                    })
+                    .when(trash, |body| body.child(self.trash_commands(id, cx)))
                     .into_any_element()
             }
             None => {
@@ -1171,7 +1379,11 @@ impl Shell {
         };
 
         v_flex()
-            .id("case-preview")
+            .id(if trash {
+                "trash-preview"
+            } else {
+                "case-preview"
+            })
             .test_support()
             .size_full()
             .min_h_0()
@@ -1192,15 +1404,25 @@ impl Shell {
                             .child("Xem nhanh"),
                     )
                     .child(
-                        Button::new("hide-case-preview")
-                            .small()
-                            .ghost()
-                            .icon(IconName::ChevronRight)
-                            .accessibility_label("Ẩn xem nhanh")
-                            .tooltip("Ẩn xem nhanh (Esc)")
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.hide_case_preview(window, cx)
-                            })),
+                        Button::new(if trash {
+                            "hide-trash-preview"
+                        } else {
+                            "hide-case-preview"
+                        })
+                        .small()
+                        .ghost()
+                        .icon(IconName::ChevronRight)
+                        .accessibility_label("Ẩn xem nhanh")
+                        .tooltip("Ẩn xem nhanh (Esc)")
+                        .on_click(cx.listener(
+                            move |shell, _, window, cx| {
+                                if trash {
+                                    shell.set_trash_preview(false, window, cx);
+                                } else {
+                                    shell.hide_case_preview(window, cx);
+                                }
+                            },
+                        )),
                     ),
             )
             .child(
@@ -1215,6 +1437,7 @@ impl Shell {
     fn lookup_workspace(&self, page: Page, width: Pixels, cx: &Context<Self>) -> AnyElement {
         let title = match page {
             Page::Cases => "Danh sách vụ việc",
+            Page::Trash => "Danh sách vụ việc đã xóa",
             Page::Subjects => "Danh sách đối tượng",
             _ => "Biện pháp theo quyết định",
         };
@@ -1223,7 +1446,12 @@ impl Shell {
             Page::Cases => (
                 self.case_preview_open,
                 &self.case_panes,
-                self.case_preview(cx).into_any_element(),
+                self.case_preview(page, cx).into_any_element(),
+            ),
+            Page::Trash => (
+                self.trash_preview_open && self.selected_trash.is_some(),
+                &self.trash_panes,
+                self.case_preview(page, cx).into_any_element(),
             ),
             Page::Subjects => (
                 self.subject_preview_open,
@@ -1236,6 +1464,7 @@ impl Shell {
         let table_min = rem * LIST_MIN_REM;
         let preview_max = preview_max_width(width, rem);
         let docked = preview_max >= rem * PREVIEW_MIN_REM;
+        let panes_id = format!("{}-panes", page.id());
         div()
             .id("lookup-workspace")
             .relative()
@@ -1246,7 +1475,7 @@ impl Shell {
             .map(|workspace| {
                 if docked {
                     workspace.child(
-                        h_resizable(format!("{}-panes", page.id()))
+                        h_resizable(panes_id)
                             .with_state(panes)
                             .child(
                                 resizable_panel().size_range(table_min..Pixels::MAX).child(
@@ -1268,19 +1497,37 @@ impl Shell {
                     )
                 } else {
                     workspace.child(list).when(open, |workspace| {
+                        let uncovered = rem * 2.0;
+                        let overlay_max = (width - uncovered).clamp(px(0.0), rem * 28.0);
+                        let overlay_min = (rem * PREVIEW_MIN_REM).min(overlay_max * 0.8);
                         workspace.child(
                             div()
-                                .id("compact-preview")
                                 .absolute()
+                                .left_0()
                                 .right_0()
                                 .top_0()
                                 .bottom_0()
-                                .w((width * 0.9).min(rem * 24.0))
-                                .bg(cx.theme().background)
-                                .border_l_1()
-                                .border_color(cx.theme().border)
-                                .occlude()
-                                .child(preview),
+                                .child(
+                                    h_resizable(panes_id)
+                                        .with_state(panes)
+                                        .child(resizable_panel().size_range(uncovered..Pixels::MAX))
+                                        .child(
+                                            resizable_panel()
+                                                .size(
+                                                    (width * 0.9).min(rem * 24.0).min(overlay_max),
+                                                )
+                                                .size_range(overlay_min..overlay_max)
+                                                .fixed()
+                                                .child(
+                                                    div()
+                                                        .id("compact-preview")
+                                                        .size_full()
+                                                        .bg(cx.theme().background)
+                                                        .occlude()
+                                                        .child(preview),
+                                                ),
+                                        ),
+                                ),
                         )
                     })
                 }
@@ -1318,16 +1565,6 @@ impl Shell {
         if page == Page::NumberedDocuments {
             return self.render_numbered_documents(cx);
         }
-        if page == Page::Trash {
-            return v_flex()
-                .gap_2()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .child(scene_header(page.label(), cx))
-                .child(widgets::scene_body(&self.scroll, self.trash_workspace(cx)))
-                .into_any_element();
-        }
         let header = scene_header(page.label(), cx)
             .when(page == Page::Cases, |header| {
                 header.child(
@@ -1361,6 +1598,7 @@ impl Shell {
             .when(
                 match page {
                     Page::Cases => self.case_preview_open,
+                    Page::Trash => self.trash_preview_open && self.selected_trash.is_some(),
                     Page::Subjects => self.subject_preview_open,
                     _ => false,
                 },
@@ -1368,6 +1606,7 @@ impl Shell {
                     view.key_context("LookupPreviewOpen").on_action(cx.listener(
                         move |shell, _: &HideLookupPreview, window, cx| match page {
                             Page::Cases => shell.hide_case_preview(window, cx),
+                            Page::Trash => shell.set_trash_preview(false, window, cx),
                             Page::Subjects => shell.hide_subject_preview(window, cx),
                             _ => {}
                         },
@@ -1378,47 +1617,6 @@ impl Shell {
             .child(self.lookup_toolbar(page, width < cx.theme().font_size * 26.0, cx))
             .child(self.lookup_workspace(page, width, cx))
             .into_any_element()
-    }
-
-    fn trash_workspace(&self, cx: &Context<Self>) -> AnyElement {
-        v_flex()
-            .gap_3()
-            .flex_1()
-            .children(
-                self.ledger
-                    .cases
-                    .iter()
-                    .filter(|case| case.trashed)
-                    .map(|case| {
-                        let id = case.id;
-                        h_flex()
-                            .flex_wrap()
-                            .justify_between()
-                            .child(format!("{} · {}", case.code, case.display_name()))
-                            .child(
-                                Button::new(format!("restore-case-{id}"))
-                                    .label("Khôi phục")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.restore_case(id, window, cx)
-                                    })),
-                            )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn restore_case(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(store) = &self.local_store {
-            if let Err(error) = store.set_case_trashed(id, false) {
-                self.show_error(error.to_string(), window, cx);
-                return;
-            }
-        }
-        if let Some(case) = self.ledger.cases.iter_mut().find(|case| case.id == id) {
-            case.trashed = false;
-        }
-        self.refresh_lookups(cx);
-        cx.notify();
     }
 
     fn child_page(&self, child: Child, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
@@ -1440,8 +1638,8 @@ impl Shell {
                 let (body, footer) = self.render_numbering_form(columns, cx);
                 (body, Some(footer))
             }
-            Child::Subject(id) => (self.render_subject(id, cx), None),
-            Child::Case(id, tab) => (self.render_case_detail(id, tab, cx), None),
+            Child::Subject(id) => (self.render_subject(id, width, cx), None),
+            Child::Case(id, tab) => (self.render_case_detail(id, tab, width, cx), None),
         };
         let busy = self.form_busy();
         let header = widgets::scene_bar(cx)
@@ -1453,9 +1651,25 @@ impl Shell {
                     .accessibility_label("Quay lại")
                     .tooltip(format!("Quay lại {}", self.navigation.parent_label()))
                     .disabled(busy)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
+                    ),
             )
-            .child(widgets::scene_title(child.label()))
+            .child(widgets::scene_title(match child {
+                Child::Case(id, _) => self
+                    .ledger
+                    .case(id)
+                    .map_or(child.label().to_owned(), |case| {
+                        case.display_name().to_owned()
+                    }),
+                Child::Subject(id) => self
+                    .ledger
+                    .subject(id)
+                    .map_or(child.label().to_owned(), |subject| {
+                        subject.name().to_owned()
+                    }),
+                _ => child.label().to_owned(),
+            }))
             .when_some(
                 match child {
                     Child::Case(id, _) => self.case_commands(id, cx),
@@ -1470,6 +1684,30 @@ impl Shell {
             .min_h_0()
             .min_w_0()
             .child(header)
+            .when_some(
+                match child {
+                    Child::Case(id, _) => self.ledger.case(id).map(|case| {
+                        format!(
+                            "{}{}",
+                            case.code,
+                            if case.trashed { " · Thùng rác" } else { "" }
+                        )
+                    }),
+                    Child::Subject(id) => self
+                        .ledger
+                        .subject(id)
+                        .map(|subject| format!("{} · {}", subject.code, subject.kind().label())),
+                    _ => None,
+                },
+                |view, subtitle| view.child(caption(subtitle, cx)),
+            )
+            .when_some(
+                match child {
+                    Child::Case(_, tab) => Some(tab),
+                    _ => None,
+                },
+                |view, tab| view.child(self.case_tabs(tab, cx)),
+            )
             .child(widgets::scene_body(&self.scroll, body))
             .when_some(footer, |view, footer| view.child(footer))
     }
@@ -1480,11 +1718,13 @@ impl Render for Shell {
         let page = self.navigation.page();
         let viewport = window.viewport_size();
         let rem = cx.theme().font_size;
-        let compact_sidebar = compact_sidebar(viewport.width, rem);
+        let narrow_window = compact_sidebar(viewport.width, rem);
+        let collapsed = self.sidebar_collapsed.unwrap_or(narrow_window);
+        let overlay = narrow_window && !collapsed;
         let short = viewport.height < rem * 31.0;
         let sidebar_width = sidebar_panel_width(self.sidebar_panes.read(cx), rem);
-        let width = if compact_sidebar {
-            workspace_width(viewport.width, rem)
+        let width = if collapsed || overlay {
+            (viewport.width - ICON_RAIL_WIDTH - rem).max(px(0.0))
         } else {
             (viewport.width - sidebar_width - rem * 2.0).max(px(0.0))
         };
@@ -1493,7 +1733,7 @@ impl Render for Shell {
             Some(child) => self.child_page(child, width, cx).into_any_element(),
             None => self.root_page(width, cx),
         };
-        let sidebar = self.sidebar(compact_sidebar, window, cx).into_any_element();
+        let sidebar = self.sidebar(collapsed, window, cx).into_any_element();
         let workspace = div().id("workspace").flex_1().min_w_0().h_full().child(
             v_flex()
                 .id("page-content")
@@ -1503,10 +1743,23 @@ impl Render for Shell {
                 .size_full()
                 .min_h_0()
                 .min_w_0()
-                .when(compact_sidebar, |page| page.p_2())
-                .when(!compact_sidebar, |page| page.p_4())
+                .when(collapsed || overlay, |page| page.p_2())
+                .when(!collapsed && !overlay, |page| page.p_4())
                 .when(short, |page| page.py_2())
                 .gap_2()
+                .when(self.file_cleanup_pending, |view| {
+                    view.child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child("Còn tệp chưa xóa được khỏi thư mục lưu trữ.")
+                            .child(Button::new("retry-file-cleanup").label("Thử lại").on_click(
+                                cx.listener(|shell, _, window, cx| {
+                                    shell.retry_file_cleanup(window, cx)
+                                }),
+                            )),
+                    )
+                })
                 .when_some(self.banner.clone(), |this, banner| {
                     this.child(gpui_kit::component::alert::Alert::error(
                         "route-error",
@@ -1515,7 +1768,36 @@ impl Render for Shell {
                 })
                 .child(content),
         );
-        let main_regions = if compact_sidebar {
+        let main_regions = if overlay {
+            h_flex()
+                .relative()
+                .items_stretch()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(div().w(ICON_RAIL_WIDTH).flex_none())
+                .child(workspace)
+                .child(div().absolute().inset_0().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, window, cx| {
+                        shell.close_sidebar_overlay(window, cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .id("sidebar-overlay")
+                        .test_support()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(sidebar_width.min(viewport.width - rem * 2.0))
+                        .occlude()
+                        .child(sidebar)
+                        .focus_trap("sidebar-overlay", &self.sidebar_overlay_focus),
+                )
+                .into_any_element()
+        } else if collapsed {
             h_flex()
                 .items_stretch()
                 .flex_1()
@@ -1554,7 +1836,13 @@ impl Render for Shell {
             .size_full()
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
-            .on_action(cx.listener(|shell, _: &GoBack, window, cx| shell.back(window, cx)))
+            .on_action(cx.listener(|shell, _: &GoBack, window, cx| {
+                if shell.sidebar_overlay_open(window, cx) {
+                    shell.close_sidebar_overlay(window, cx);
+                } else {
+                    shell.request_leave(None, window, cx);
+                }
+            }))
             .child(main_regions)
     }
 }

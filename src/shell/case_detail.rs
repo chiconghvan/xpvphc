@@ -1,52 +1,56 @@
 use super::Shell;
+use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec, Fields, Kind};
 use super::navigation::{CaseTab, Child};
-use super::widgets::{caption, details, placeholder, section, small_table, text_cell};
+use super::widgets::{details, placeholder, section, small_table, text_cell};
 use crate::domain::{Attachment as Document, Case, Id, Outcome, format_date, money};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, WindowExt,
-    attachment::{
-        Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentMedia,
-        AttachmentTitle,
-    },
+    ActiveTheme, Disableable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, PathPromptOptions, Window};
-use std::path::{Path, PathBuf};
+use gpui_kit::{
+    AnyElement, Context, ExternalPaths, FocusHandle, PathPromptOptions, TestSupportExt, Window, div,
+};
+use std::path::PathBuf;
+
+const MINUTES_FILE: &str = "Biên bản VPHC";
+const DECISION_FILE: &str = "QĐ xử phạt VPHC";
+
+fn document_tab(kind: &str) -> CaseTab {
+    match kind {
+        MINUTES_FILE => CaseTab::Minutes,
+        DECISION_FILE => CaseTab::Decision,
+        _ => CaseTab::Documents,
+    }
+}
 
 const FILE_KINDS: &[&str] = &[
     "Biên bản",
     "Quyết định",
     "Văn bản liên quan",
     "Tài liệu khác",
+    MINUTES_FILE,
+    DECISION_FILE,
 ];
 
 pub struct DocumentDraft {
     case_id: Id,
     path: Option<PathBuf>,
     fields: Fields,
-    busy: bool,
+    pub(super) busy: bool,
     error: Option<String>,
 }
 
 impl Shell {
-    pub(super) fn render_case_detail(
-        &self,
-        id: Id,
-        tab: CaseTab,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let Some(case) = self.ledger.case(id) else {
-            return placeholder("Không tìm thấy vụ việc", "Hồ sơ có thể đã thay đổi.")
-                .into_any_element();
-        };
-        let tabs = TabBar::new("case-tabs")
+    pub(super) fn case_tabs(&self, tab: CaseTab, cx: &Context<Self>) -> TabBar {
+        TabBar::new("case-tabs")
             .menu(true)
             .underline()
             .selected_index(tab.index())
@@ -55,12 +59,32 @@ impl Shell {
                     .into_iter()
                     .map(|tab| Tab::new().label(tab.label())),
             )
-            .on_click(cx.listener(|shell, index: &usize, _, cx| {
-                if let Some(tab) = CaseTab::ALL.get(*index) {
+            .on_click(cx.listener(|shell, index: &usize, window, cx| {
+                if let Some(tab) = CaseTab::ALL.get(*index)
+                    && !matches!(shell.navigation.child(), Some(Child::Case(_, active)) if active == *tab)
+                {
                     shell.navigation.set_case_tab(*tab);
-                    cx.notify();
+                    shell.scroll_to_top(window, cx);
                 }
-            }));
+            }))
+    }
+
+    pub(super) fn render_case_detail(
+        &self,
+        id: Id,
+        tab: CaseTab,
+        width: gpui_kit::Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(case) = self.ledger.case(id) else {
+            return placeholder("Không tìm thấy vụ việc", "Hồ sơ có thể đã thay đổi.")
+                .into_any_element();
+        };
+        let columns = if width >= cx.theme().font_size * 37.0 {
+            2
+        } else {
+            1
+        };
         let content = match tab {
             CaseTab::Overview => {
                 let parties = case.parties.iter().map(|party| {
@@ -75,32 +99,17 @@ impl Shell {
                     "Thông tin vụ việc",
                     v_flex()
                         .gap_3()
+                        .child(
+                            details([
+                                ("Ngày vi phạm", case.period.display()),
+                                ("Kết quả xử lý", case.outcome.label().into()),
+                                ("Lĩnh vực", case.sector.clone()),
+                            ])
+                            .columns(columns),
+                        )
                         .child(details([
-                            ("Mã vụ việc", case.code.clone()),
-                            (
-                                "Tên vụ việc",
-                                if case.name.is_empty() {
-                                    "Chưa đặt tên".into()
-                                } else {
-                                    case.name.clone()
-                                },
-                            ),
-                            (
-                                "Mã đối tượng",
-                                case.parties
-                                    .iter()
-                                    .map(|party| party.subject_code.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
-                            ),
-                            ("Thời gian vi phạm", case.period.display()),
                             ("Địa điểm vi phạm", case.location.clone()),
-                            ("Lĩnh vực", case.sector.clone()),
-                            ("Hành vi", case.behavior.clone()),
-                            ("Nguồn phát hiện", case.detection_source.clone()),
                             ("Cơ quan lưu hồ sơ", case.unit.clone()),
-                            ("Kết quả xử lý", case.outcome.label().into()),
-                            ("Ghi chú", case.notes.clone()),
                         ]))
                         .child(
                             h_flex()
@@ -108,7 +117,13 @@ impl Shell {
                                 .flex_wrap()
                                 .child("Đối tượng")
                                 .children(parties),
-                        ),
+                        )
+                        .when(!case.behavior.is_empty(), |body| {
+                            body.child(section("Hành vi vi phạm", case.behavior.clone()))
+                        })
+                        .when(!case.notes.is_empty(), |body| {
+                            body.child(section("Ghi chú", case.notes.clone()))
+                        }),
                 )
                 .into_any_element()
             }
@@ -118,22 +133,19 @@ impl Shell {
                         "Biên bản vi phạm hành chính",
                         details([
                             ("Số biên bản", minutes.number.clone()),
-                            ("Người lập", minutes.maker.clone()),
                             ("Ngày lập", format_date(minutes.date)),
-                            ("Địa điểm lập", minutes.location.clone()),
-                            ("Địa điểm vi phạm", minutes.violation_location.clone()),
-                        ]),
+                        ])
+                        .columns(columns),
                     )
+                    .child(details([
+                        ("Người lập", minutes.maker.clone()),
+                        ("Địa điểm lập", minutes.location.clone()),
+                        ("Địa điểm vi phạm", minutes.violation_location.clone()),
+                    ]))
                     .into_any_element()
                 } else {
-                    section(
-                        "Biên bản vi phạm hành chính",
-                        placeholder(
-                            "Không có biên bản",
-                            "Hồ sơ này không có biên bản vi phạm hành chính.",
-                        ),
-                    )
-                    .into_any_element()
+                    section("Biên bản vi phạm hành chính", "Chưa có thông tin biên bản")
+                        .into_any_element()
                 }
             }
             CaseTab::Decision => match &case.outcome {
@@ -153,26 +165,37 @@ impl Shell {
                         .gap_4()
                         .child(section(
                             "Quyết định xử phạt",
-                            details([
-                                ("Số quyết định", decision.number.clone()),
-                                ("Ngày ban hành", format_date(decision.date)),
-                                ("Cơ quan ban hành", decision.issuer.clone()),
-                                ("Người ký", decision.signer.clone()),
-                                ("Chức vụ / chức danh", decision.signer_title.clone()),
-                                ("Hành vi vi phạm", case.behavior.clone()),
-                                ("Văn bản", decision.legal_document.clone()),
-                                ("Điều, khoản, điểm", decision.provision.clone()),
-                                ("Hình thức chính", decision.main.kind.label().into()),
-                                (
-                                    "Tiền phạt",
-                                    if case.fine() == 0 {
-                                        "—".into()
-                                    } else {
-                                        format!("{} ₫", money(case.fine()))
-                                    },
-                                ),
-                                ("Tình tiết", decision.circumstances.clone()),
-                            ]),
+                            v_flex()
+                                .gap_3()
+                                .child(
+                                    details([
+                                        ("Số quyết định", decision.number.clone()),
+                                        ("Ngày ban hành", format_date(decision.date)),
+                                        ("Cơ quan ban hành", decision.issuer.clone()),
+                                        (
+                                            "Tiền phạt",
+                                            if case.fine() == 0 {
+                                                "—".into()
+                                            } else {
+                                                format!("{} ₫", money(case.fine()))
+                                            },
+                                        ),
+                                        ("Người ký", decision.signer.clone()),
+                                        ("Chức vụ", decision.signer_title.clone()),
+                                    ])
+                                    .columns(columns),
+                                )
+                                .child(details([
+                                    ("Văn bản", decision.legal_document.clone()),
+                                    ("Điều, khoản, điểm", decision.provision.clone()),
+                                    ("Hình thức chính", decision.main.kind.label().into()),
+                                ]))
+                                .when(!case.behavior.is_empty(), |body| {
+                                    body.child(section("Hành vi vi phạm", case.behavior.clone()))
+                                })
+                                .when(!decision.circumstances.is_empty(), |body| {
+                                    body.child(section("Tình tiết", decision.circumstances.clone()))
+                                }),
                         ))
                         .when(!rows.is_empty(), |view| {
                             view.child(section(
@@ -201,21 +224,20 @@ impl Shell {
         v_flex()
             .w_full()
             .gap_4()
-            .child(h_flex().justify_between().gap_2().child(caption(
-                format!(
-                    "{}  ·  {}",
-                    format_date(case.period.start),
-                    case.party_names()
-                ),
-                cx,
-            )))
-            .child(tabs)
             .child(content)
+            .when_some(
+                matches!(tab, CaseTab::Minutes | CaseTab::Decision)
+                    .then(|| self.document_group(case, tab, cx))
+                    .flatten(),
+                |body, group| body.child(group),
+            )
             .into_any_element()
     }
 
     pub(super) fn case_commands(&self, id: Id, cx: &Context<Self>) -> Option<AnyElement> {
-        self.ledger.case(id)?;
+        if self.ledger.case(id)?.trashed {
+            return Some(self.trash_commands(id, cx).into_any_element());
+        }
         Some(
             h_flex()
                 .gap_2()
@@ -226,62 +248,155 @@ impl Shell {
                     },
                 )))
                 .child(
-                    Button::new("delete-case")
+                    Button::new("case-actions")
                         .outline()
-                        .label("Xóa")
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.confirm_delete_case(id, window, cx);
-                        })),
+                        .icon(IconName::Ellipsis)
+                        .accessibility_label("Thao tác vụ việc")
+                        .tooltip("Thao tác vụ việc")
+                        .dropdown_menu({
+                            let owner = cx.weak_entity();
+                            move |menu, _, _| {
+                                let owner = owner.clone();
+                                menu.item(
+                                    PopupMenuItem::new("Chuyển vào Thùng rác…")
+                                        .danger()
+                                        .on_click(move |_, window, cx| {
+                                            let _ = owner.update(cx, |shell, cx| {
+                                                shell.confirm_delete_case(id, window, cx)
+                                            });
+                                        }),
+                                )
+                            }
+                        }),
                 )
                 .into_any_element(),
         )
     }
 
+    fn document_rows(&self, case: &Case, tab: CaseTab, cx: &Context<Self>) -> Vec<AnyElement> {
+        let id = case.id;
+        case.attachments
+            .iter()
+            .filter(|file| document_tab(&file.document_type) == tab)
+            .map(|document| {
+                let source = self
+                    .local_store
+                    .clone()
+                    .map(|store| FileSource::Case(store, id, document.id));
+                let description = if document.folio.is_empty() {
+                    document.document_type.clone()
+                } else {
+                    format!("{}  ·  Bút lục {}", document.document_type, document.folio)
+                };
+                let view = self.file_card(
+                    format!("document-{}", document.id),
+                    document.name.clone(),
+                    Some(description),
+                    source,
+                    FileTarget::Case(id, document.id),
+                    cx,
+                );
+                div()
+                    .id(format!("case-file-{}", document.id))
+                    .test_support()
+                    .aria_label(document.name.clone())
+                    .when_some(
+                        self.document_focus.as_ref().filter(|(id, _)| {
+                            *id == document.id
+                                && matches!(self.navigation.child(), Some(Child::Case(_, _)))
+                        }),
+                        |root, (_, focus)| {
+                            root.track_focus(focus).focus_visible(|style| {
+                                style.border_1().border_color(cx.theme().ring)
+                            })
+                        },
+                    )
+                    .child(view)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn document_group(
+        &self,
+        case: &Case,
+        tab: CaseTab,
+        cx: &Context<Self>,
+    ) -> Option<gpui_kit::Div> {
+        let rows = self.document_rows(case, tab, cx);
+        (!rows.is_empty()).then(|| {
+            section(
+                match tab {
+                    CaseTab::Minutes => "Tệp biên bản",
+                    CaseTab::Decision => "Tệp quyết định",
+                    _ => "Tài liệu liên quan",
+                },
+                v_flex().gap_1().children(rows),
+            )
+        })
+    }
+
+    pub(super) fn preview_documents(&self, case: &Case, cx: &Context<Self>) -> Option<AnyElement> {
+        let groups: Vec<_> = [
+            (CaseTab::Minutes, "BB VPHC"),
+            (CaseTab::Decision, "QĐ XPHC"),
+            (CaseTab::Documents, "Tài liệu liên quan"),
+        ]
+        .into_iter()
+        .filter_map(|(tab, title)| {
+            let rows = self.document_rows(case, tab, cx);
+            (!rows.is_empty()).then(|| {
+                section(title, v_flex().gap_1().children(rows))
+                    .id(("preview-file-group", tab.index()))
+            })
+        })
+        .collect();
+        (!groups.is_empty()).then(|| {
+            section("Tài liệu", v_flex().gap_2().children(groups))
+                .id("preview-documents")
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_2()
+                .into_any_element()
+        })
+    }
+
     fn render_documents(&self, case: &Case, cx: &Context<Self>) -> AnyElement {
         let id = case.id;
-        let rows = case.attachments.iter().map(|document| {
-            let file = document.clone();
-            let mut view = attachment_row(document);
-            if self.local_store.is_some() {
-                view = view.actions(
-                    AttachmentActions::new().child(
-                        Button::new(format!("save-file-{}", document.id))
-                            .label("Lưu tệp…")
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.export_document(id, file.clone(), window, cx)
-                            })),
-                    ),
-                );
-            }
-            view
-        });
-        section(
-            "Tài liệu hồ sơ",
-            v_flex()
-                .gap_3()
-                .child(
-                    Button::new("add-document")
-                        .self_end()
-                        .icon(IconName::Plus)
-                        .label("Thêm tài liệu…")
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.open_document_sheet(id, window, cx)
-                        })),
-                )
-                .when(case.attachments.is_empty(), |view| {
-                    view.child(placeholder(
-                        "Chưa có tài liệu",
-                        "Có thể đính kèm bản sao biên bản, quyết định hoặc văn bản liên quan.",
-                    ))
-                })
-                .children(rows),
-        )
-        .into_any_element()
+        let rows = self.document_rows(case, CaseTab::Documents, cx);
+        v_flex()
+            .gap_2()
+            .w_full()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap_2()
+                    .child("Tài liệu hồ sơ")
+                    .when(!case.trashed, |row| {
+                        row.child(
+                            Button::new("add-document")
+                                .icon(IconName::Plus)
+                                .label("Thêm tài liệu…")
+                                .on_click(cx.listener(move |shell, _, window, cx| {
+                                    shell.open_document_sheet(id, window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .when(rows.is_empty(), |body| {
+                body.child("Chưa có tài liệu liên quan")
+            })
+            .children(rows)
+            .into_any_element()
     }
 
     fn open_document_sheet(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ledger.case(id).is_none_or(|case| case.trashed) {
+            return;
+        }
         static FILE_FIELDS: &[FieldSpec] = &[
-            FieldSpec::new("file-folio", "Số bút lục", Kind::Text),
+            FieldSpec::new("file-folio", "Số bút lục", Kind::Text).compact(8.0),
             FieldSpec::new("file-kind", "Loại tài liệu", Kind::Select(FILE_KINDS)).required(),
         ];
         let fields = Fields::new(
@@ -317,27 +432,37 @@ impl Shell {
             let error = draft.error.clone();
             let body = v_flex()
                 .gap_4()
+                .child(draft.fields.grid(["file-kind"], 1, &[]))
+                .child(draft.fields.grid(["file-folio"], 1, &[]))
                 .child(
-                    h_flex()
-                        .gap_2()
+                    super::widgets::file_drop_zone("document-drop", "Tệp từ 1 byte đến 32 MB", cx)
+                        .on_drop({
+                            let owner = owner.clone();
+                            move |paths: &ExternalPaths, window, cx| {
+                                let _ = owner.update(cx, |shell, cx| {
+                                    shell.accept_document(paths.paths(), window, cx)
+                                });
+                            }
+                        })
+                        .child(div().min_w_0().child(choice))
                         .child(
                             Button::new("choose-document")
-                                .label("Chọn tệp…")
+                                .label(if draft.path.is_some() {
+                                    "Thay tệp…"
+                                } else {
+                                    "Chọn tệp…"
+                                })
                                 .disabled(draft.busy)
                                 .on_click({
                                     let owner = owner.clone();
                                     move |_, window, cx| {
-                                        owner
-                                            .update(cx, |shell, cx| {
-                                                shell.choose_document(window, cx)
-                                            })
-                                            .ok();
+                                        let _ = owner.update(cx, |shell, cx| {
+                                            shell.choose_document(window, cx)
+                                        });
                                     }
                                 }),
-                        )
-                        .child(caption(choice, cx)),
+                        ),
                 )
-                .child(draft.fields.grid(["file-kind", "file-folio"], 1, &[]))
                 .when_some(error, |view, error| {
                     view.child(gpui_kit::component::alert::Alert::error(
                         "document-error",
@@ -359,7 +484,7 @@ impl Shell {
                         .child(
                             Button::new("close-document")
                                 .outline()
-                                .label("Đóng")
+                                .label("Hủy")
                                 .disabled(draft.busy)
                                 .on_click(|_, window, cx| window.close_sheet(cx)),
                         )
@@ -383,6 +508,9 @@ impl Shell {
     }
 
     fn choose_document(&mut self, window: &Window, cx: &Context<Self>) {
+        let Some(id) = self.document_draft.as_ref().map(|draft| draft.case_id) else {
+            return;
+        };
         let selection = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -395,16 +523,49 @@ impl Shell {
             };
             owner
                 .update_in(cx, |shell, window, cx| {
-                    if let Some(draft) = &mut shell.document_draft {
-                        draft.path = paths.into_iter().next();
-                        draft.error = None;
-                        cx.notify();
-                        window.refresh();
+                    if shell
+                        .document_draft
+                        .as_ref()
+                        .is_some_and(|draft| draft.case_id == id)
+                    {
+                        shell.accept_document(&paths, window, cx);
                     }
                 })
                 .ok();
         })
         .detach();
+    }
+
+    fn accept_document(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = &mut self.document_draft else {
+            return;
+        };
+        if draft.busy {
+            return;
+        }
+        match super::widgets::validate_attachment(paths) {
+            Ok(path) => {
+                draft.path = Some(path);
+                draft.error = None;
+            }
+            Err(message) => draft.error = Some(message.into()),
+        }
+        cx.notify();
+        window.refresh();
+    }
+
+    fn focus_saved_document(
+        &mut self,
+        tab: CaseTab,
+        id: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigation.set_case_tab(tab);
+        self.scroll_to_top(window, cx);
+        let handle: FocusHandle = cx.focus_handle().tab_stop(true);
+        self.document_focus = Some((id, handle.clone()));
+        window.on_next_frame(move |window, cx| handle.focus(window, cx));
     }
 
     fn save_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -420,19 +581,20 @@ impl Shell {
         let case_id = draft.case_id;
         let kind = draft.fields.value("file-kind", cx);
         let folio = draft.fields.value("file-folio", cx);
+        let tab = document_tab(&kind);
         if let (Some(store), Some(case)) =
             (self.local_store.clone(), self.ledger.case(case_id).cloned())
         {
-            let ledger = self.ledger.clone();
             draft.busy = true;
             self.run_job(
-                move || store.attach_file(case, &path, kind, folio, &ledger),
+                move || store.attach_case_file(case.id, &path, kind, folio),
                 move |shell, result, window, cx| {
                     if let Some(draft) = &mut shell.document_draft {
                         draft.busy = false;
                     }
                     match result {
                         Ok(case) => {
+                            let file_id = case.attachments.last().map(|file| file.id);
                             if let Some(saved) = shell
                                 .ledger
                                 .cases
@@ -441,7 +603,13 @@ impl Shell {
                             {
                                 *saved = case;
                             }
+                            shell.document_draft = None;
                             window.close_sheet(cx);
+                            if matches!(shell.navigation.child(), Some(Child::Case(id, _)) if id == case_id)
+                                && let Some(file_id) = file_id
+                            {
+                                shell.focus_saved_document(tab, file_id, window, cx);
+                            }
                             window.push_notification(
                                 Notification::success("Đã lưu tài liệu vào hồ sơ."),
                                 cx,
@@ -460,6 +628,7 @@ impl Shell {
             );
             return;
         }
+        let file_id = Id::new_v4();
         let updated = if let Some(record) = self
             .ledger
             .cases
@@ -467,7 +636,7 @@ impl Shell {
             .find(|record| record.id == case_id)
         {
             record.attachments.push(Document {
-                id: Id::new_v4(),
+                id: file_id,
                 name: path.file_name().map_or_else(
                     || "Tài liệu".into(),
                     |name| name.to_string_lossy().into_owned(),
@@ -482,60 +651,11 @@ impl Shell {
             None
         };
         if updated.is_some() {
+            self.document_draft = None;
             window.close_sheet(cx);
+            self.focus_saved_document(tab, file_id, window, cx);
             window.push_notification(Notification::success("Đã thêm tài liệu vào hồ sơ."), cx);
             cx.notify();
         }
     }
-
-    fn export_document(
-        &mut self,
-        case_id: Id,
-        document: Document,
-        window: &Window,
-        cx: &Context<Self>,
-    ) {
-        let Some(store) = self.local_store.clone() else {
-            return;
-        };
-        let output = cx.prompt_for_new_path(Path::new("."), Some(&document.name));
-        cx.spawn_in(window, async move |owner, cx| {
-            let Ok(Ok(Some(path))) = output.await else {
-                return;
-            };
-            owner
-                .update_in(cx, |shell, window, cx| {
-                    shell.run_job(
-                        move || store.extract_file(case_id, document.id, &path),
-                        |shell, result, window, cx| match result {
-                            Ok(()) => window.push_notification(
-                                Notification::success("Đã lưu bản sao tài liệu."),
-                                cx,
-                            ),
-                            Err(error) => shell.show_error(error.to_string(), window, cx),
-                        },
-                        window,
-                        cx,
-                    );
-                })
-                .ok();
-        })
-        .detach();
-    }
-}
-
-fn attachment_row(document: &Document) -> Attachment {
-    Attachment::new()
-        .id(format!("document-{}", document.id))
-        .w_full()
-        .media(AttachmentMedia::new().child(Icon::new(IconName::FileText)))
-        .content(
-            AttachmentContent::new()
-                .title(AttachmentTitle::new(document.name.clone()))
-                .description(AttachmentDescription::new(if document.folio.is_empty() {
-                    document.document_type.clone()
-                } else {
-                    format!("{}  ·  Bút lục {}", document.document_type, document.folio)
-                })),
-        )
 }

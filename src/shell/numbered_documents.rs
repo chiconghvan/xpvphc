@@ -1,3 +1,4 @@
+use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec, Fields, Kind};
 use super::navigation::{CaseTab, Child};
 use super::table::{Header, LedgerTable, Row};
@@ -40,8 +41,10 @@ const COLUMNS: &[Header] = &[
 
 const FIELDS: [FieldSpec; 6] = [
     FieldSpec::new("case-name", "Tên vụ việc", Kind::Text).required(),
-    FieldSpec::new("number", "Số chính", Kind::Text).required(),
-    FieldSpec::new("suffix", "Số phụ", Kind::Text),
+    FieldSpec::new("number", "Số chính", Kind::Text)
+        .compact(8.0)
+        .required(),
+    FieldSpec::new("suffix", "Số phụ", Kind::Text).compact(8.0),
     FieldSpec::new("date", "Ngày ban hành", Kind::Date).required(),
     FieldSpec::new("summary", "Trích yếu", Kind::Text)
         .required()
@@ -53,9 +56,8 @@ pub(super) struct NumberedDocuments {
     table: Entity<TableState<LedgerTable>>,
     search: Entity<InputState>,
     documents: Vec<NumberedDocument>,
-    books: Vec<DocumentBook>,
-    book_name: Entity<InputState>,
-    book_error: Option<SharedString>,
+    pub(super) books: Vec<DocumentBook>,
+    pub(super) book_error: Option<SharedString>,
     error: Option<SharedString>,
     create_focus: FocusHandle,
 }
@@ -72,7 +74,6 @@ impl NumberedDocuments {
             }),
             documents: Vec::new(),
             books: Vec::new(),
-            book_name: cx.new(|cx| InputState::new(window, cx)),
             book_error: None,
             error: None,
             create_focus: cx.focus_handle().tab_stop(true),
@@ -120,7 +121,36 @@ pub(super) struct NumberingDraft {
     choosing_file: bool,
     pub(super) busy: bool,
     file_focus: FocusHandle,
-    editing: Option<NumberedDocument>,
+    pub(super) editing: Option<NumberedDocument>,
+}
+
+impl NumberingDraft {
+    pub(super) fn snapshot(&self, cx: &gpui_kit::App) -> Vec<String> {
+        let mut snapshot = self.fields.snapshot(cx);
+        snapshot.extend([
+            self.book
+                .read(cx)
+                .selected_value()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            self.case
+                .read(cx)
+                .selected_value()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            self.case_subject
+                .read(cx)
+                .selected_value()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            self.quick_case.to_string(),
+            self.file
+                .as_ref()
+                .map(|file| file.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        ]);
+        snapshot
+    }
 }
 
 fn display_number(document: &NumberedDocument) -> String {
@@ -183,6 +213,15 @@ impl Shell {
         ));
     }
 
+    pub(super) fn case_has_linked_numbers(&self, id: Id) -> Option<bool> {
+        self.numbered_documents.error.is_none().then(|| {
+            self.numbered_documents
+                .documents
+                .iter()
+                .any(|document| document.case_id == id)
+        })
+    }
+
     pub(super) fn reload_numbered_documents(
         &mut self,
         selected: Option<Id>,
@@ -228,7 +267,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn refresh_numbered_rows(&mut self, selected: Option<Id>, cx: &mut Context<Self>) {
+    pub(super) fn refresh_numbered_rows(&mut self, selected: Option<Id>, cx: &mut Context<Self>) {
         let list = &self.numbered_documents;
         let query = lookup_key(list.search.read(cx).value().as_ref());
         let rows: Vec<_> = list
@@ -390,6 +429,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let id = selected.map(|document| document.id);
+        let has_file = selected.is_some_and(|document| !document.relative_path.is_empty());
         let owner = cx.weak_entity();
         h_flex()
             .flex_wrap()
@@ -431,13 +471,13 @@ impl Shell {
                                 });
                             },
                         ))
-                        .item(
-                            PopupMenuItem::new("Lưu tệp…").on_click(move |_, window, cx| {
+                        .item(PopupMenuItem::new("Lưu tệp…").disabled(!has_file).on_click(
+                            move |_, window, cx| {
                                 let _ = export_owner.update(cx, |shell, cx| {
                                     shell.export_numbered_document(id, window, cx)
                                 });
-                            }),
-                        )
+                            },
+                        ))
                         .separator()
                         .item(
                             PopupMenuItem::new("Xóa số…").danger().on_click(
@@ -593,81 +633,6 @@ impl Shell {
         }
     }
 
-    pub(super) fn render_document_books(&self, cx: &Context<Self>) -> AnyElement {
-        if self.local_store.is_none() {
-            return placeholder(
-                "Chưa kết nối kho dữ liệu",
-                "Mở kho dữ liệu cục bộ để tạo sổ văn bản.",
-            )
-            .into_any_element();
-        }
-        let list = &self.numbered_documents;
-        v_flex()
-            .gap_4()
-            .w_full()
-            .child(
-                Form::vertical().child(
-                    Field::new().label("Tên sổ văn bản").required(true).child(
-                        Input::new(&list.book_name)
-                            .id("new-document-book-name")
-                            .aria_label("Tên sổ văn bản")
-                            .w_full(),
-                    ),
-                ),
-            )
-            .child(
-                div().child(
-                    Button::new("create-document-book")
-                        .icon(IconName::Plus)
-                        .label("Tạo sổ văn bản")
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            shell.create_document_book(window, cx)
-                        })),
-                ),
-            )
-            .when_some(list.book_error.clone(), |view, error| {
-                view.child(Alert::error("document-books-error", error))
-            })
-            .children(list.books.iter().map(|book| {
-                v_flex()
-                    .id(book.id.to_string())
-                    .w_full()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(document_book_label(book))
-            }))
-            .into_any_element()
-    }
-
-    fn create_document_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(store) = &self.local_store else {
-            return;
-        };
-        let name = self.numbered_documents.book_name.read(cx).value();
-        match store.create_document_book(&name) {
-            Ok(book) => {
-                self.banner = None;
-                self.numbered_documents.book_name.update(cx, |state, cx| {
-                    state.set_value(String::new(), window, cx);
-                });
-                self.reload_document_books(cx);
-                window.push_notification(
-                    Notification::success(format!("Đã tạo sổ {}.", document_book_label(&book))),
-                    cx,
-                );
-            }
-            Err(error) => {
-                self.show_error(error.to_string(), window, cx);
-                self.numbered_documents
-                    .book_name
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
-            }
-        }
-    }
-
     pub(super) fn render_numbering_form(
         &self,
         columns: usize,
@@ -675,11 +640,6 @@ impl Shell {
     ) -> (AnyElement, AnyElement) {
         let draft = self.numbering.as_ref().expect("numbering form has a draft");
         let editing = draft.editing.is_some();
-        let field = |key| {
-            draft
-                .fields
-                .field_with_disabled(key, None, columns, &draft.errors, draft.busy)
-        };
         let case = if let Some(document) = &draft.editing {
             let label = self
                 .ledger
@@ -802,21 +762,23 @@ impl Shell {
                 )
             })
             .child(case)
-            .child(
-                Form::vertical().columns(columns).w_full().children(
-                    ["number", "suffix", "date", "summary", "notes"]
-                        .into_iter()
-                        .map(field),
-                ),
-            )
+            .child(draft.fields.grid_with_disabled(
+                ["number", "suffix", "date", "summary", "notes"],
+                columns,
+                &draft.errors,
+                draft.busy,
+            ))
             .child(self.numbering_attachment(draft, cx));
         let footer = form_footer(cx)
             .child(
                 Button::new("cancel-numbered-document")
+                    .mr_auto()
                     .outline()
                     .label("Hủy")
                     .disabled(draft.busy)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.back(window, cx))),
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
+                    ),
             )
             .child(
                 Button::new("issue-numbered-document")
@@ -845,6 +807,7 @@ impl Shell {
                 draft
                     .editing
                     .as_ref()
+                    .filter(|document| !document.relative_path.is_empty())
                     .map(|document| document.file_name.clone())
             });
         let replacement = draft.file.is_some();
@@ -890,7 +853,23 @@ impl Shell {
                         ))
                         .child(caption(hint, cx))
                         .when_some(file_name.clone(), |view, name| {
-                            view.child(div().min_w_0().child(name))
+                            view.child(
+                                if let Some(document) =
+                                    draft.editing.as_ref().filter(|_| !replacement)
+                                {
+                                    self.file_card(
+                                        format!("numbered-file-{}", document.id),
+                                        name,
+                                        None,
+                                        self.numbered_file_source(document),
+                                        FileTarget::Numbered(document.id),
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    div().min_w_0().child(name).into_any_element()
+                                },
+                            )
                         })
                         .child(
                             h_flex()
@@ -1096,7 +1075,7 @@ impl Shell {
             match error.field {
                 "case" => draft.case.read(cx).focus_handle(cx).focus(window, cx),
                 "attachment" => draft.file_focus.focus(window, cx),
-                field => draft.fields.focus(field, window, cx),
+                field => draft.fields.focus_error(field, &self.scroll, window, cx),
             }
             cx.notify();
             return;
@@ -1274,37 +1253,25 @@ impl Shell {
         });
     }
 
-    fn export_numbered_document(&mut self, id: Id, window: &Window, cx: &Context<Self>) {
-        let Some(store) = self.local_store.clone() else {
-            return;
-        };
-        let Some(document) = self.numbered_document(id) else {
-            return;
-        };
-        let source = store
-            .path()
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .join(&document.relative_path);
-        let destination =
-            cx.prompt_for_new_path(std::path::Path::new("."), Some(&document.file_name));
-        cx.spawn_in(window, async move |owner, cx| {
-            let Ok(Ok(Some(path))) = destination.await else {
-                return;
-            };
-            let result = std::fs::copy(source, path).map(|_| ());
-            owner
-                .update_in(cx, |shell, window, cx| match result {
-                    Ok(()) => {
-                        window.push_notification(
-                            Notification::success("Đã lưu bản sao tệp văn bản."),
-                            cx,
-                        );
-                    }
-                    Err(error) => shell.show_error(error.to_string(), window, cx),
-                })
-                .ok();
-        })
-        .detach();
+    fn numbered_file_source(&self, document: &NumberedDocument) -> Option<FileSource> {
+        let store = self.local_store.as_ref()?;
+        if document.relative_path.is_empty() {
+            return None;
+        }
+        Some(FileSource::Path(
+            store
+                .path()
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(&document.relative_path),
+        ))
+    }
+
+    fn export_numbered_document(&self, id: Id, window: &Window, cx: &Context<Self>) {
+        if let Some(document) = self.numbered_document(id)
+            && let Some(source) = self.numbered_file_source(document)
+        {
+            self.save_file(source, &document.file_name, window, cx);
+        }
     }
 }

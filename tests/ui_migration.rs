@@ -1,6 +1,6 @@
 use gpui_kit::base::Root;
 use gpui_kit::component::{ActiveTheme, WindowExt};
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
@@ -70,6 +70,60 @@ fn lookup_keeps_case_selection_and_restores_the_open_button(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn sidebar_header_toggles_the_kit_sidebar(cx: &mut TestAppContext) {
+    let (handle, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 1440.0);
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let title = window.find("app-title").bounds();
+        let toggle = window.find("collapse").bounds();
+        assert!(toggle.right() <= title.origin.x);
+        let expanded = window.find("table").bounds();
+        window.find_by_label("Thu gọn thanh bên");
+        window.click("collapse", cx);
+        window.find_by_label("Mở rộng thanh bên");
+        assert!(window.try_find("app-title").is_none());
+        let heading = window.find("sidebar-heading").bounds();
+        assert_eq!(
+            window.find("collapse").bounds().center().x,
+            heading.center().x
+        );
+        assert!(window.find("table").bounds().size.width > expanded.size.width);
+        window.click("collapse", cx);
+        window.find_by_label("Thu gọn thanh bên");
+        assert!(window.find("app-title").visible());
+        assert_eq!(
+            window.find("table").bounds().size.width,
+            expanded.size.width
+        );
+    })
+    .unwrap();
+
+    visual.simulate_resize(size(px(320.0), px(420.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.find_by_label("Mở rộng thanh bên");
+        let table = window.find("table").bounds();
+        window.click("collapse", cx);
+        let overlay = window.find("sidebar-overlay").bounds();
+        assert!(overlay.right() > table.origin.x && overlay.right() < px(320.0));
+        assert_eq!(window.find("table").bounds(), table);
+        window.press("escape", cx);
+        assert!(window.try_find("sidebar-overlay").is_none());
+        window.click("collapse", cx);
+        let item = window
+            .within("sidebar")
+            .find_by_label(Page::Subjects.label());
+        window
+            .within(item.path()[item.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+        assert_eq!(shell.read(cx).page(), Page::Subjects);
+        assert!(window.try_find("sidebar-overlay").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 680.0);
 
@@ -111,7 +165,7 @@ fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppC
             window.within(parent_id).click(tab_id.clone(), cx);
             assert!(window.find(control).visible());
         }
-        window.click("settings-theme", cx);
+        window.click("settings-theme-dark", cx);
         assert!(cx.theme().is_dark());
         assert!(window.try_find("global-search").is_none());
         assert!(window.try_find("nav-reports").is_none());
@@ -385,6 +439,75 @@ fn resizing_overlays_preview_and_keeps_editor_footer_visible(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn every_lookup_preview_resizes_when_docked_or_overlaid(cx: &mut TestAppContext) {
+    let mut ledger = so_xu_phat::demo::ledger();
+    ledger.cases[1].trashed = true;
+    let (handle, _) = open_shell(cx, ledger, 1440.0);
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+
+    for (width, height) in [(1440.0, 900.0), (640.0, 420.0), (320.0, 420.0)] {
+        visual.simulate_resize(size(px(width), px(height)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            for (page, name) in [
+                (Page::Cases, "case"),
+                (Page::Subjects, "subject"),
+                (Page::Trash, "trash"),
+            ] {
+                window.render_frame(cx);
+                let item = window.within("sidebar").find_by_label(page.label());
+                window
+                    .within(item.path()[item.path().len() - 2].clone())
+                    .click("sidebar-item", cx);
+                let id = format!("{name}-preview");
+                let starting = window.find(id.clone()).bounds();
+                let seam = point(starting.origin.x - px(1.0), starting.origin.y + px(60.0));
+                window.drag(seam, seam + point(px(16.0), px(0.0)), cx);
+                let narrower = window.find(id.clone()).bounds();
+                assert!(
+                    narrower.size.width < starting.size.width,
+                    "{name} at {width}"
+                );
+                assert_eq!(narrower.right(), starting.right());
+
+                let seam = point(narrower.origin.x - px(1.0), narrower.origin.y + px(60.0));
+                window.drag(seam, seam - point(px(12.0), px(0.0)), cx);
+                let wider = window.find(id.clone()).bounds();
+                assert!(wider.size.width > narrower.size.width, "{name} at {width}");
+                assert!(wider.right() <= px(width));
+
+                window.click(format!("hide-{name}-preview"), cx);
+                assert!(window.try_find(id.clone()).is_none());
+                window.click(format!("show-{name}-preview"), cx);
+                assert_eq!(window.find(id).bounds().size.width, wider.size.width);
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn record_primary_action_stays_visible_at_supported_window_sizes(cx: &mut TestAppContext) {
+    let (handle, _) = open_shell(cx, so_xu_phat::demo::ledger(), 1440.0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("record-case", cx);
+        window.click("record-next", cx);
+    })
+    .unwrap();
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    for (width, height) in [(1440., 900.), (1024., 768.), (640., 420.), (320., 240.)] {
+        visual.simulate_resize(size(px(width), px(height)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let button = window.find("record-next");
+            assert!(button.visible(), "primary action at {width}×{height}");
+            assert!(button.bounds().right() <= px(width));
+            assert!(button.bounds().bottom() <= px(height));
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut TestAppContext) {
     use gpui_kit::{FileDropEvent, InputEvent};
     use so_xu_phat::shell::settings::AppSettings;
@@ -444,9 +567,10 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         window
             .within(parent.last().unwrap().clone())
             .click(tab_id.clone(), cx);
-        window.click("new-document-book-name", cx);
+        window.click("add-document-book", cx);
+        window.click("catalog-name", cx);
         window.input("Sổ văn bản kiểm tra", cx);
-        window.click("create-document-book", cx);
+        window.click("catalog-save", cx);
         assert_eq!(store.document_books().unwrap().len(), 2);
         assert_eq!(
             store.document_books().unwrap()[0].name,
@@ -501,16 +625,79 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
             shell.read(cx).active_child(),
             Some(Child::EditNumberedDocument)
         );
+        window.render_frame(cx);
+        assert!(window.find_by_label("Mở tệp van-ban.pdf").visible());
+        window.click(format!("save-numbered-file-{}", documents[0].id), cx);
         window.click("summary", cx);
         window.press("cmd-a", cx);
         window.input("Thông báo đã cập nhật", cx);
         window.click("issue-numbered-document", cx);
     })
     .unwrap();
+    let copy = directory.path().join("ban-sao.pdf");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
     cx.run_until_parked();
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&file).unwrap());
     assert_eq!(
         store.numbered_documents().unwrap()[0].summary,
         "Thông báo đã cập nhật"
+    );
+
+    let document = store.numbered_documents().unwrap().remove(0);
+    let stored_file = directory.path().join(&document.relative_path);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("numbered-document-actions", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.click(format!("delete-numbered-file-{}", document.id), cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("cancel-delete-file", cx);
+        assert!(stored_file.is_file());
+        window.click(format!("delete-numbered-file-{}", document.id), cx);
+        window.click("confirm-delete-file", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!stored_file.exists());
+    assert!(file.is_file());
+    let detached = store.numbered_documents().unwrap().remove(0);
+    assert_eq!(detached.id, document.id);
+    assert_eq!(detached.number, document.number);
+    assert!(detached.relative_path.is_empty());
+    assert!(
+        store
+            .load()
+            .unwrap()
+            .case(document.case_id)
+            .unwrap()
+            .attachments
+            .is_empty()
+    );
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("delete-numbered-file-{}", document.id))
+                .is_none()
+        );
+        drop_file(window, &file, cx);
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let reattached = store.numbered_documents().unwrap().remove(0);
+    assert_eq!(reattached.id, document.id);
+    assert!(directory.path().join(reattached.relative_path).is_file());
+    assert_eq!(
+        store
+            .load()
+            .unwrap()
+            .case(document.case_id)
+            .unwrap()
+            .attachments
+            .len(),
+        1
     );
 
     cx.update_window(handle.into(), |_, window, cx| {
@@ -548,6 +735,108 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert!(cancel.bottom() <= px(240.0) && cancel.right() <= px(320.0));
         window.press("escape", cx);
         assert_eq!(shell.read(cx).active_child(), None);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn case_preview_and_tabs_show_the_same_files_in_their_respective_groups(cx: &mut TestAppContext) {
+    use so_xu_phat::domain::{Attachment, Id};
+    let mut ledger = so_xu_phat::demo::ledger();
+    let case = &mut ledger.cases[0];
+    case.minutes = None;
+    let case_id = case.id;
+    let minutes = Id::new_v4();
+    let related = Id::new_v4();
+    case.attachments = vec![
+        Attachment {
+            id: minutes,
+            name: "bien-ban-moi.pdf".into(),
+            document_type: "Biên bản VPHC".into(),
+            folio: "01".into(),
+            bytes: 1,
+            sha256: String::new(),
+        },
+        Attachment {
+            id: related,
+            name: "bien-ban-cu.pdf".into(),
+            document_type: "Biên bản".into(),
+            folio: String::new(),
+            bytes: 1,
+            sha256: String::new(),
+        },
+    ];
+    let (handle, shell) = open_shell(cx, ledger, 1440.0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .within("case-preview")
+                .try_find(format!("case-file-{minutes}"))
+                .is_some()
+        );
+        assert!(
+            window
+                .within("case-preview")
+                .try_find(format!("case-file-{related}"))
+                .is_some()
+        );
+        let preview = window.within("case-preview");
+        preview.find_by_label("Mở tệp bien-ban-moi.pdf");
+        preview.find_by_label("Lưu tệp bien-ban-moi.pdf");
+        window.click("open-case", cx);
+        for (tab, file, other) in [
+            (CaseTab::Minutes, minutes, related),
+            (CaseTab::Documents, related, minutes),
+        ] {
+            let item = window.within("case-tabs").find_by_label(tab.label());
+            let (id, parent) = item.path().split_last().unwrap();
+            window
+                .within(parent.last().unwrap().clone())
+                .click(id.clone(), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                shell.read(cx).active_child(),
+                Some(Child::Case(case_id, tab))
+            );
+            assert!(window.try_find(format!("case-file-{file}")).is_some());
+            assert!(window.try_find(format!("case-file-{other}")).is_none());
+        }
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn trash_preview_opens_read_only_and_can_restore_or_purge(cx: &mut TestAppContext) {
+    let mut ledger = so_xu_phat::demo::ledger();
+    let restored = ledger.cases[0].id;
+    let purged = ledger.cases[1].id;
+    ledger.cases[0].trashed = true;
+    ledger.cases[1].trashed = true;
+    let (handle, shell) = open_shell(cx, ledger, 1440.0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let item = window.within("sidebar").find_by_label(Page::Trash.label());
+        window
+            .within(item.path()[item.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+        window.render_frame(cx);
+        assert!(window.find("trash-preview").visible());
+        window.within("trash-preview").click("open-case", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(restored, CaseTab::Overview))
+        );
+        assert!(window.try_find("edit-case").is_none());
+        window.click(format!("restore-case-{restored}"), cx);
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).active_child(), None);
+        window.click(format!("purge-case-{purged}"), cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("confirm-purge", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("trash-preview").is_none());
+        assert!(window.try_find(format!("purge-case-{purged}")).is_none());
     })
     .unwrap();
 }
