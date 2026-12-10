@@ -2,7 +2,8 @@ use gpui_kit::base::Root;
 use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
+    AppContext, Entity, ScrollDelta, TestAppContext, VisualTestContext, WindowHandle, point, px,
+    size,
 };
 use so_xu_phat::domain::{Ledger, SubjectProfile};
 use so_xu_phat::shell::{
@@ -822,6 +823,26 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert!(submit.bottom() <= px(240.0) && submit.right() <= px(320.0));
         assert_eq!(submit.center().y, window.find("back").bounds().center().y);
         assert!(window.try_find("cancel-numbered-document").is_none());
+        let viewport = window.find("page-scroll").bounds();
+        let track = window.find("page-scrollbar").bounds();
+        assert_eq!(track.right(), viewport.right());
+        assert_eq!(track.top(), viewport.top());
+        assert_eq!(track.bottom(), viewport.bottom());
+        let summary = window.find("summary").bounds();
+        assert!(summary.right() <= track.left());
+
+        window.scroll(
+            "page-scroll",
+            ScrollDelta::Pixels(point(px(0.0), px(-24.0))),
+            cx,
+        );
+        let scrolled = window.find("summary").bounds();
+        assert!(scrolled.top() < summary.top());
+        let thumb = point(track.center().x, track.top() + px(16.0));
+        window.drag(thumb, thumb + point(px(0.0), px(40.0)), cx);
+        assert!(window.find("summary").bounds().top() < scrolled.top());
+        assert_eq!(window.find("page-scrollbar").bounds(), track);
+        assert_eq!(window.find("issue-numbered-document").bounds(), submit);
         window.press("escape", cx);
         assert_eq!(shell.read(cx).active_child(), None);
     })

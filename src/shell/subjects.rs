@@ -15,12 +15,11 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
     radio::{Radio, RadioGroup},
-    scroll::ScrollableElement,
     select::SearchableVec,
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, ExternalPaths, TestSupportExt, Window, div, rems};
+use gpui_kit::{AnyElement, App, Context, ExternalPaths, Window, div, rems};
 
 const GENDERS: &[&str] = &["Nam", "Nữ", "Khác"];
 const ORG: &[F] = &[
@@ -810,47 +809,15 @@ impl Shell {
             None => placeholder("Chưa có đối tượng", "Chọn một đối tượng trong danh sách.")
                 .into_any_element(),
         };
-        v_flex()
-            .id("subject-preview")
-            .test_support()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .child(
-                h_flex()
-                    .h_8()
-                    .px_3()
-                    .gap_2()
-                    .justify_between()
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child("Xem nhanh"),
-                    )
-                    .child(
-                        Button::new("hide-subject-preview")
-                            .small()
-                            .ghost()
-                            .icon(IconName::ChevronRight)
-                            .accessibility_label("Ẩn xem nhanh")
-                            .tooltip("Ẩn xem nhanh (Esc)")
-                            .on_click(cx.listener(|shell, _, window, cx| {
-                                shell.hide_subject_preview(window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().p_3().child(body))
-                    .overflow_y_scrollbar(),
-            )
-            .into_any_element()
+        Self::lookup_preview(
+            "subject-preview",
+            Button::new("hide-subject-preview").on_click(
+                cx.listener(|shell, _, window, cx| shell.hide_subject_preview(window, cx)),
+            ),
+            body,
+            cx,
+        )
+        .into_any_element()
     }
 
     fn confirm_delete_subject(&self, id: Id, window: &mut Window, cx: &mut Context<Shell>) {

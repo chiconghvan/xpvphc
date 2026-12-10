@@ -5,7 +5,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     label::Label,
-    scroll::ScrollableElement,
+    scroll::Scrollbar,
     table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     v_flex,
 };
@@ -48,14 +48,31 @@ pub(super) fn scene_header(title: impl Into<SharedString>, cx: &App) -> Div {
 
 pub(super) fn scene_body(scroll: &ScrollHandle, content: impl IntoElement) -> impl IntoElement {
     div()
-        .id("page-scroll")
+        .relative()
+        .flex()
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .vertical_scrollbar(scroll)
-        .child(div().min_w_0().pb_2().child(content))
+        .child(
+            div()
+                .id("page-scroll")
+                .test_support()
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .child(div().min_w_0().pb_2().pr(Scrollbar::width()).child(content)),
+        )
+        .child(
+            div()
+                .id("page-scrollbar")
+                .test_support()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(Scrollbar::width())
+                .child(Scrollbar::vertical(scroll).viewport_from_layout()),
+        )
 }
 
 pub(super) fn form_errors(errors: &[crate::domain::FieldError]) -> Option<AnyElement> {

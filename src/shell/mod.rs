@@ -23,7 +23,7 @@ use gpui_kit::component::{
     dialog::{DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle},
     h_flex,
     resizable::{ResizableState, h_resizable, resizable_panel},
-    scroll::ScrollableElement,
+    scroll::{ScrollableElement, Scrollbar},
     select::{Select, SelectEvent, SelectItem, SelectState},
     sidebar::{Sidebar, SidebarItem, SidebarMenu, SidebarMenuItem, SidebarToggleButton},
     table::{DataTable, TableEvent, TableState},
@@ -1452,7 +1452,7 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(div().p_3().child(body))
+                    .child(div().p_3().pr(Scrollbar::width()).child(body))
                     .overflow_y_scrollbar(),
             )
     }
