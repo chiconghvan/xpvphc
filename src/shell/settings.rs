@@ -1,19 +1,20 @@
 use super::Shell;
-use super::widgets::{scene_body, scene_header};
+use super::widgets::{scene_bar, scene_body, scene_title};
 use crate::domain::{DEFAULT_DOCUMENT_BOOK_ID, SECTORS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, WindowExt,
-    button::{Button, ButtonVariants},
+    ActiveTheme, Icon, WindowExt,
+    button::Button,
     h_flex,
+    input::{Input, InputState},
+    label::Label,
     radio::{Radio, RadioGroup},
     tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ExternalPaths, PathPromptOptions, SharedString, TestSupportExt, Window,
-    div, rems,
+    AnyElement, Context, Entity, PathPromptOptions, SharedString, TestSupportExt, Window, div, rems,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -63,6 +64,12 @@ impl AppSettings {
 }
 
 impl AppSettings {
+    pub(super) fn database_path(&self) -> PathBuf {
+        self.active_database_file
+            .clone()
+            .unwrap_or_else(|| self.storage_directory.join("quan-ly-xp-vphc.sqlite3"))
+    }
+
     fn config_path() -> Option<PathBuf> {
         directories::ProjectDirs::from("vn", "SoXuPhat", "QuanLyXPVPHC")
             .map(|dirs| dirs.config_dir().join("settings.json"))
@@ -89,85 +96,73 @@ impl AppSettings {
     }
 }
 
+fn storage_path_field(
+    id: &'static str,
+    label: &'static str,
+    input: &Entity<InputState>,
+    picker: Button,
+) -> impl IntoElement {
+    v_flex()
+        .id(("storage-path-field", input.entity_id()))
+        .gap_2()
+        .child(Label::new(label))
+        .child(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(input)
+                            .id(id)
+                            .aria_label(format!("{label}, chỉ đọc"))
+                            .readonly(true)
+                            .prefix(Icon::new(IconName::LockKeyhole))
+                            .w_full(),
+                    ),
+                )
+                .child(picker.flex_none()),
+        )
+}
+
 impl Shell {
+    fn render_storage_settings(&self, cx: &Context<Self>) -> impl IntoElement {
+        let choose_file = "Mở tệp SQLite…";
+        let choose_directory = "Chọn thư mục lưu trữ…";
+        v_flex()
+            .pt_2()
+            .gap_4()
+            .child(storage_path_field(
+                "storage-database-path",
+                "Tệp cơ sở dữ liệu đang dùng",
+                &self.database_path_input,
+                Button::new("import-database-file")
+                    .outline()
+                    .icon(IconName::FileText)
+                    .accessibility_label(choose_file)
+                    .tooltip(choose_file)
+                    .on_click(
+                        cx.listener(|shell, _, window, cx| shell.choose_database_file(window, cx)),
+                    ),
+            ))
+            .child(storage_path_field(
+                "storage-directory-path",
+                "Thư mục lưu trữ của ứng dụng",
+                &self.storage_directory_input,
+                Button::new("choose-storage-directory")
+                    .outline()
+                    .icon(IconName::FolderOpen)
+                    .accessibility_label(choose_directory)
+                    .tooltip(choose_directory)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        shell.choose_storage_directory(window, cx)
+                    })),
+            ))
+    }
+
     pub(super) fn render_settings(&self, cx: &Context<Self>) -> AnyElement {
         let dark = cx.theme().is_dark();
-        let storage_directory = self.settings.storage_directory.display().to_string();
-        let database_file = self
-            .settings
-            .active_database_file
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|| {
-                self.settings
-                    .storage_directory
-                    .join("quan-ly-xp-vphc.sqlite3")
-                    .display()
-                    .to_string()
-            });
         let tab = match self.settings_tab {
-            0 => v_flex()
-                .gap_3()
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(div().w(rems(9.)).child("Tệp đang dùng"))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .flex_1()
-                                .flex_basis(rems(14.))
-                                .gap_2()
-                                .child(div().min_w_0().child(database_file))
-                                .child(
-                                    super::widgets::file_drop_zone(
-                                        "database-drop",
-                                        "Một tệp cơ sở dữ liệu Sổ xử phạt",
-                                        cx,
-                                    )
-                                    .on_drop(cx.listener(
-                                        |shell, paths: &ExternalPaths, window, cx| {
-                                            shell.confirm_database_drop(paths.paths(), window, cx)
-                                        },
-                                    ))
-                                    .child(
-                                        Button::new("import-database-file")
-                                            .outline()
-                                            .icon(IconName::FolderOpen)
-                                            .label("Mở tệp SQLite…")
-                                            .on_click(cx.listener(|shell, _, window, cx| {
-                                                shell.choose_database_file(window, cx)
-                                            })),
-                                    ),
-                                ),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(div().w(rems(9.)).child("Thư mục lưu trữ"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .flex_basis(rems(14.))
-                                .min_w_0()
-                                .child(storage_directory),
-                        )
-                        .child(
-                            Button::new("choose-storage-directory")
-                                .outline()
-                                .icon(IconName::FolderOpen)
-                                .label("Chọn thư mục…")
-                                .on_click(cx.listener(|shell, _, window, cx| {
-                                    shell.choose_storage_directory(window, cx)
-                                })),
-                        ),
-                )
-                .into_any_element(),
+            0 => self.render_storage_settings(cx).into_any_element(),
             1 => h_flex()
                 .gap_2()
                 .flex_wrap()
@@ -186,15 +181,25 @@ impl Shell {
                     ),
                 )
                 .into_any_element(),
-            2 => self.render_catalog(false, cx),
-            _ => self.render_catalog(true, cx),
+            2 => self.render_catalog(false),
+            _ => self.render_catalog(true),
         };
         v_flex()
             .gap_2()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(scene_header("Cài đặt", cx))
+            .child(
+                scene_bar(cx)
+                    .child(scene_title("Cài đặt").flex_basis(rems(5.0)))
+                    .children(match self.settings_tab {
+                        2 => Some(self.catalog_add_button(false, cx)),
+                        DOCUMENT_BOOKS_TAB if self.local_store.is_some() => {
+                            Some(self.catalog_add_button(true, cx))
+                        }
+                        _ => None,
+                    }),
+            )
             .child(
                 TabBar::new("settings-tabs")
                     .menu(true)
@@ -257,63 +262,12 @@ impl Shell {
         .detach();
     }
 
-    fn confirm_database_drop(
-        &mut self,
-        paths: &[PathBuf],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let [path] = paths else {
-            self.show_error("Chọn một tệp SQLite mỗi lần.", window, cx);
-            return;
-        };
-        if !path.is_file() {
-            self.show_error("Chọn tệp cơ sở dữ liệu SQLite.", window, cx);
-            return;
-        }
-        let path = path.clone();
-        let name = path.file_name().map_or_else(
-            || path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let owner = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let owner = owner.clone();
-            let path = path.clone();
-            dialog
-                .title("Mở cơ sở dữ liệu này?")
-                .child(name.clone())
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("cancel-database-drop")
-                                .outline()
-                                .label("Hủy")
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("accept-database-drop")
-                                .primary()
-                                .label("Mở tệp")
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    let _ = owner.update(cx, |shell, cx| {
-                                        shell.open_database_file(path.clone(), window, cx)
-                                    });
-                                }),
-                        ),
-                )
-        });
-    }
-
     fn choose_database_file(&mut self, window: &Window, cx: &mut Context<Self>) {
         let choice = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Chọn file database Quản lý XP VPHC".into()),
+            prompt: Some("Chọn tệp cơ sở dữ liệu Quản lý XP VPHC".into()),
         });
         cx.spawn_in(window, async move |owner, cx| {
             let Ok(Ok(Some(paths))) = choice.await else {
@@ -347,6 +301,7 @@ impl Shell {
                 self.ledger = ledger;
                 self.banner = None;
                 self.settings.active_database_file = Some(path);
+                self.refresh_database_path(window, cx);
                 self.persist_settings(cx);
                 self.refresh_lookups(cx);
                 window.push_notification(
@@ -399,6 +354,11 @@ impl Shell {
                 self.banner = None;
                 self.settings.storage_directory = path;
                 self.settings.active_database_file = None;
+                self.refresh_database_path(window, cx);
+                self.storage_directory_input.update(cx, |input, cx| {
+                    let directory = self.settings.storage_directory.to_string_lossy();
+                    input.set_value(directory.into_owned(), window, cx);
+                });
                 self.persist_settings(cx);
                 self.refresh_lookups(cx);
                 window.push_notification(
@@ -410,6 +370,13 @@ impl Shell {
             }
             Err(error) => self.show_error(error.to_string(), window, cx),
         }
+    }
+
+    fn refresh_database_path(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.settings.database_path();
+        self.database_path_input.update(cx, |input, cx| {
+            input.set_value(path.to_string_lossy().into_owned(), window, cx);
+        });
     }
 
     fn persist_settings(&mut self, cx: &mut Context<Self>) {

@@ -198,6 +198,8 @@ pub struct Shell {
     local_store: Option<LocalStore>,
     settings: settings::AppSettings,
     settings_tab: usize,
+    database_path_input: Entity<InputState>,
+    storage_directory_input: Entity<InputState>,
     catalogs: catalog::Catalogs,
     ledger_generation: u64,
     record: Option<record::RecordDraft>,
@@ -344,6 +346,14 @@ impl Shell {
         );
 
         let catalogs = catalog::Catalogs::new(window, cx);
+        let database_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.database_path().to_string_lossy().into_owned())
+        });
+        let storage_directory_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(settings.storage_directory.to_string_lossy().into_owned())
+        });
         let rem = cx.theme().font_size;
         let docked = preview_max_width(workspace_width(window.viewport_size().width, rem), rem)
             >= rem * PREVIEW_MIN_REM;
@@ -378,6 +388,8 @@ impl Shell {
             local_store,
             settings,
             settings_tab: 0,
+            database_path_input,
+            storage_directory_input,
             catalogs,
             ledger_generation: 0,
             record: None,

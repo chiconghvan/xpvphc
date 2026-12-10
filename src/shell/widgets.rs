@@ -28,7 +28,7 @@ pub(super) fn scene_bar(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-pub(super) fn scene_title(title: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn scene_title(title: impl Into<SharedString>) -> Stateful<Div> {
     let title = title.into();
     div()
         .id("scene-title")

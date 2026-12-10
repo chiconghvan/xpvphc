@@ -4,7 +4,15 @@ use std::borrow::Cow;
 
 icon_assets!(
     LedgerIcons,
-    [BookOpenText, Download, Gavel, Pencil, Trash, Users]
+    [
+        BookOpenText,
+        Download,
+        Gavel,
+        LockKeyhole,
+        Pencil,
+        Trash,
+        Users
+    ]
 );
 
 pub struct LedgerAssets;

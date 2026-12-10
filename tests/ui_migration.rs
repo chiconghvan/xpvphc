@@ -152,8 +152,38 @@ fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppC
         }
         window.within("settings-menu").click("sidebar-item", cx);
         assert_eq!(shell.read(cx).page(), Page::Settings);
-        assert!(window.find("choose-storage-directory").visible());
-        assert!(window.find("import-database-file").visible());
+        let database_path = window.find("storage-database-path");
+        let directory_path = window.find("storage-directory-path");
+        let folder = window.find("choose-storage-directory");
+        let file = window.find("import-database-file");
+        assert_eq!(
+            database_path.label(),
+            Some("Tệp cơ sở dữ liệu đang dùng, chỉ đọc")
+        );
+        assert_eq!(
+            directory_path.label(),
+            Some("Thư mục lưu trữ của ứng dụng, chỉ đọc")
+        );
+        assert_eq!(folder.label(), Some("Chọn thư mục lưu trữ…"));
+        assert_eq!(file.label(), Some("Mở tệp SQLite…"));
+        assert!(database_path.bounds().bottom() < directory_path.bounds().top());
+        assert_eq!(
+            database_path.bounds().left(),
+            directory_path.bounds().left()
+        );
+        assert_eq!(folder.bounds().right(), file.bounds().right());
+        assert!(window.try_find("database-drop").is_none());
+        for (id, path, picker) in [
+            ("storage-database-path", database_path, file),
+            ("storage-directory-path", directory_path, folder),
+        ] {
+            assert_eq!(path.bounds().center().y, picker.bounds().center().y);
+            assert!(path.bounds().right() < picker.bounds().left());
+            let value = path.value().unwrap().to_owned();
+            window.click(id, cx);
+            window.input("không được sửa đường dẫn", cx);
+            assert_eq!(window.find(id).value(), Some(value.as_str()));
+        }
         for (label, control) in [
             ("Lĩnh vực xử phạt", "add-sector"),
             ("Giao diện", "settings-theme"),
@@ -163,7 +193,14 @@ fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppC
             let (tab_id, parent) = path.split_last().unwrap();
             let parent_id = parent.last().unwrap().clone();
             window.within(parent_id).click(tab_id.clone(), cx);
-            assert!(window.find(control).visible());
+            let button = window.find(control);
+            assert!(button.visible());
+            if control == "add-sector" {
+                assert_eq!(button.label(), Some("Thêm lĩnh vực"));
+                let tab = window.within("settings-tabs").find_by_label(label);
+                assert!(button.bounds().bottom() < tab.bounds().top());
+                assert!(window.find("table").bounds().top() - tab.bounds().bottom() < px(20.0));
+            }
         }
         window.click("settings-theme-dark", cx);
         assert!(cx.theme().is_dark());
@@ -538,10 +575,12 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     std::fs::write(&file, b"%PDF-1.4 test fixture").unwrap();
     let store = LocalStore::open(directory.path()).unwrap();
     let settings = AppSettings {
-        storage_directory: directory.path().to_owned(),
+        storage_directory: directory.path().join("thu-muc-luu-tru"),
+        active_database_file: Some(store.path().to_owned()),
         window_size: Some([1440.0, 900.0]),
         ..AppSettings::default()
     };
+    let expected_directory = settings.storage_directory.to_string_lossy().into_owned();
     cx.update(so_xu_phat::init);
     let mut shell = None;
     let handle = cx.open_window(size(px(1440.0), px(900.0)), |window, cx| {
@@ -562,11 +601,23 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.within("settings-menu").click("sidebar-item", cx);
+        assert_eq!(
+            window.find("storage-database-path").value(),
+            store.path().to_str()
+        );
+        assert_eq!(
+            window.find("storage-directory-path").value(),
+            Some(expected_directory.as_str())
+        );
         let tab = window.within("settings-tabs").find_by_label("Sổ văn bản");
         let (tab_id, parent) = tab.path().split_last().unwrap();
         window
             .within(parent.last().unwrap().clone())
             .click(tab_id.clone(), cx);
+        let add = window.find("add-document-book");
+        assert_eq!(add.label(), Some("Tạo sổ văn bản"));
+        let tab = window.within("settings-tabs").find_by_label("Sổ văn bản");
+        assert!(add.bounds().bottom() < tab.bounds().top());
         window.click("add-document-book", cx);
         window.click("catalog-name", cx);
         window.input("Sổ văn bản kiểm tra", cx);

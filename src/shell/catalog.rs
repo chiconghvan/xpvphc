@@ -217,7 +217,7 @@ impl Shell {
         }
     }
 
-    pub(super) fn render_catalog(&self, books: bool, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_catalog(&self, books: bool) -> AnyElement {
         if books && self.local_store.is_none() {
             return placeholder(
                 "Chưa kết nối kho dữ liệu",
@@ -225,31 +225,16 @@ impl Shell {
             )
             .into_any_element();
         }
-        let (title, add, table) = if books {
-            ("Sổ văn bản", "Tạo sổ văn bản", &self.catalogs.books)
+        let (title, table) = if books {
+            ("Sổ văn bản", &self.catalogs.books)
         } else {
-            ("Lĩnh vực xử phạt", "Thêm lĩnh vực", &self.catalogs.sectors)
+            ("Lĩnh vực xử phạt", &self.catalogs.sectors)
         };
         v_flex()
             .gap_2()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .child(
-                h_flex().justify_end().child(
-                    Button::new(if books {
-                        "add-document-book"
-                    } else {
-                        "add-sector"
-                    })
-                    .icon(IconName::Plus)
-                    .accessibility_label(add)
-                    .tooltip(add)
-                    .on_click(cx.listener(move |shell, _, window, cx| {
-                        shell.edit_catalog(None, Some(books), window, cx)
-                    })),
-                ),
-            )
             .when_some(
                 books
                     .then(|| self.numbered_documents.book_error.clone())
@@ -264,6 +249,20 @@ impl Shell {
                     .child(DataTable::new(table).accessibility_label(title)),
             )
             .into_any_element()
+    }
+
+    pub(super) fn catalog_add_button(&self, books: bool, cx: &Context<Self>) -> Button {
+        let (id, label) = if books {
+            ("add-document-book", "Tạo sổ văn bản")
+        } else {
+            ("add-sector", "Thêm lĩnh vực")
+        };
+        Button::new(id)
+            .icon(IconName::Plus)
+            .label(label)
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                shell.edit_catalog(None, Some(books), window, cx)
+            }))
     }
 
     fn catalog_name(&self, item: &Item) -> Option<String> {
