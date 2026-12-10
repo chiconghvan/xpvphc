@@ -418,6 +418,7 @@ impl Shell {
             subscriptions: Vec::new(),
         };
         shell.subscribe(window, cx);
+        shell.reload_numbered_documents(None, cx);
         for page in [Page::Cases, Page::Subjects, Page::Measures, Page::Trash] {
             shell.refresh_table(page, cx);
         }

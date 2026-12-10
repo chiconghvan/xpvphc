@@ -6,7 +6,9 @@ use super::widgets::{caption, details, placeholder, scene_header};
 use super::{
     CasePickerOption, Shell, SubjectPickerOption, case_picker_options, subject_picker_options,
 };
-use crate::domain::{DocumentBook, FieldError, Id, NumberedDocument, lookup_key};
+use crate::domain::{
+    DocumentBook, FieldError, Id, NumberedDocument, NumberedDocumentKind, lookup_key,
+};
 use crate::{HideLookupPreview, OpenSelectedRecord, ShowLookupPreview};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -33,12 +35,28 @@ use gpui_kit::{
 use std::path::{Path, PathBuf};
 
 const COLUMNS: &[Header] = &[
-    Header("number", "Số văn bản", 8.0, false),
-    Header("book", "Sổ văn bản", 15.0, false),
-    Header("date", "Ngày ban hành", 10.0, false),
-    Header("summary", "Trích yếu", 24.0, false),
-    Header("case", "Vụ việc", 22.0, false),
+    Header("number", "Số văn bản", 7.0, false),
+    Header("kind", "Loại văn bản", 9.0, false),
+    Header("book", "Sổ văn bản", 12.0, false),
+    Header("date", "Ngày ban hành", 9.0, false),
+    Header("case", "Vụ việc", 17.0, false),
+    Header("summary", "Trích yếu", 19.0, false),
 ];
+
+const DOCUMENT_KIND_LABELS: &[&str] = &[
+    NumberedDocumentKind::Minutes.label(),
+    NumberedDocumentKind::Decision.label(),
+    NumberedDocumentKind::ViolationMinutes.label(),
+    NumberedDocumentKind::SanctionDecision.label(),
+    NumberedDocumentKind::Other.label(),
+];
+
+const KIND_FIELD: FieldSpec = FieldSpec::new(
+    "numbering-kind",
+    "Loại văn bản",
+    Kind::Select(DOCUMENT_KIND_LABELS),
+)
+.required();
 
 const FIELDS: [FieldSpec; 6] = [
     FieldSpec::new("case-name", "Tên vụ việc", Kind::Text).required(),
@@ -72,8 +90,7 @@ impl NumberedDocuments {
                 TableState::new(LedgerTable::new(COLUMNS), window, cx).row_selectable(true)
             }),
             search: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("Tìm số văn bản, sổ, trích yếu hoặc vụ việc")
+                InputState::new(window, cx).placeholder("Tìm số, loại, sổ, trích yếu hoặc vụ việc")
             }),
             documents: Vec::new(),
             books: Vec::new(),
@@ -155,13 +172,6 @@ impl NumberingDraft {
                 .unwrap_or_default(),
         ]);
         snapshot
-    }
-}
-
-fn display_number(document: &NumberedDocument) -> String {
-    match document.suffix {
-        Some(suffix) => format!("{}/{suffix}", document.number),
-        None => document.number.to_string(),
     }
 }
 
@@ -293,9 +303,10 @@ impl Shell {
                     .find(|book| book.id == document.book_id)
                     .map(document_book_label)
                     .unwrap_or_else(|| "Không tìm thấy sổ".into());
-                let number = display_number(document);
+                let number = document.display_number();
+                let kind = document.kind_label();
                 if !lookup_key(&format!(
-                    "{number} {book_label} {} {case_label}",
+                    "{number} {kind} {book_label} {} {case_label}",
                     document.summary
                 ))
                 .contains(&query)
@@ -307,10 +318,11 @@ impl Shell {
                     key: format!("numbered-document-{}", document.id).into(),
                     cells: vec![
                         number.into(),
+                        kind.into(),
                         book_label.into(),
                         document.issue_date.format("%d/%m/%Y").to_string().into(),
-                        document.summary.clone().into(),
                         case_label.into(),
+                        document.summary.clone().into(),
                     ],
                 })
             })
@@ -331,11 +343,38 @@ impl Shell {
         cx.notify();
     }
 
-    fn numbered_document(&self, id: Id) -> Option<&NumberedDocument> {
+    pub(super) fn numbered_document(&self, id: Id) -> Option<&NumberedDocument> {
         self.numbered_documents
             .documents
             .iter()
             .find(|document| document.id == id)
+    }
+
+    pub(super) fn numbered_documents_for_case(
+        &self,
+        id: Id,
+    ) -> impl Iterator<Item = &NumberedDocument> {
+        self.numbered_documents
+            .documents
+            .iter()
+            .filter(move |document| document.case_id == id)
+    }
+
+    pub(super) fn numbered_document_for_attachment(
+        &self,
+        case_id: Id,
+        attachment_id: Id,
+    ) -> Option<&NumberedDocument> {
+        self.numbered_documents_for_case(case_id)
+            .find(|document| document.attachment_id == Some(attachment_id))
+    }
+
+    pub(super) fn document_book_code(&self, id: Id) -> Option<&str> {
+        self.numbered_documents
+            .books
+            .iter()
+            .find(|book| book.id == id)
+            .map(|book| book.code.as_str())
     }
 
     fn open_numbered_case(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -519,7 +558,7 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(display_number(document)),
+                            .child(format!("Số {}", document.display_number())),
                     )
                     .child(
                         Button::new("preview-edit-numbered-document")
@@ -576,10 +615,12 @@ impl Shell {
             )
             .child(
                 details([
+                    ("Loại văn bản", document.kind_label().into()),
                     (
                         "Sổ văn bản",
                         book.map_or_else(|| "Không tìm thấy sổ".into(), document_book_label),
                     ),
+                    ("Ngày cấp số", document.numbering_date_label()),
                     (
                         "Ngày ban hành",
                         document.issue_date.format("%d/%m/%Y").to_string(),
@@ -592,7 +633,14 @@ impl Shell {
                             |case| format!("{} — {}", case.code, case.display_name()),
                         ),
                     ),
-                    ("Tệp văn bản", document.file_name.clone()),
+                    (
+                        "Tệp văn bản",
+                        if document.relative_path.is_empty() {
+                            "Chưa có tệp".into()
+                        } else {
+                            document.file_name.clone()
+                        },
+                    ),
                     ("Ghi chú", document.notes.clone()),
                 ])
                 .label_width(rems(8.0)),
@@ -648,19 +696,33 @@ impl Shell {
             (
                 number.to_string(),
                 String::new(),
-                chrono::Local::now().date_naive().to_string(),
+                crate::now_in_vietnam().date_naive().to_string(),
                 String::new(),
                 String::new(),
             )
         };
+        let kind_placeholder = if editing
+            .as_ref()
+            .is_some_and(|document| document.kind.is_none())
+        {
+            "Chưa phân loại"
+        } else {
+            "Chọn loại văn bản"
+        };
         let fields = Fields::new(
-            FIELDS,
+            FIELDS
+                .into_iter()
+                .chain([KIND_FIELD.placeholder(kind_placeholder)]),
             &[
                 ("number", &number),
                 ("suffix", &suffix),
                 ("date", &date),
                 ("summary", &summary),
                 ("notes", &notes),
+                (
+                    "numbering-kind",
+                    editing.as_ref().map_or("", NumberedDocument::kind_label),
+                ),
             ],
             window,
             cx,
@@ -763,7 +825,14 @@ impl Shell {
                 .map(|case| format!("{} — {}", case.code, case.display_name()))
                 .unwrap_or_else(|| "Không tìm thấy vụ việc".into());
             Form::vertical()
+                .w_full()
+                .columns(columns)
                 .child(Field::new().label("Vụ việc").child(div().child(label)))
+                .child(
+                    Field::new()
+                        .label("Ngày cấp số")
+                        .child(div().child(document.numbering_date_label())),
+                )
                 .into_any_element()
         } else if draft.quick_case {
             let related_subject = Field::new().label("Đối tượng liên quan").child(
@@ -832,35 +901,45 @@ impl Shell {
             .w_full()
             .gap_4()
             .child(
-                Form::vertical().w_full().child(
-                    Field::new()
-                        .label("Sổ văn bản")
-                        .required(!editing)
-                        .child(if editing {
-                            div()
-                                .child(
-                                    draft
-                                        .book
-                                        .read(cx)
-                                        .selected_value()
-                                        .and_then(|id| {
-                                            self.numbered_documents
-                                                .books
-                                                .iter()
-                                                .find(|book| book.id == *id)
-                                        })
-                                        .map(document_book_label)
-                                        .unwrap_or_else(|| "Không tìm thấy sổ".into()),
-                                )
-                                .into_any_element()
-                        } else {
-                            Select::new(&draft.book)
-                                .id("numbering-book")
-                                .accessibility_label("Sổ văn bản")
-                                .disabled(draft.busy)
-                                .w_full()
-                                .into_any_element()
-                        }),
+                draft.fields.wrap_for_reveal(
+                    "numbering-kind",
+                    Form::vertical()
+                        .w_full()
+                        .columns(columns)
+                        .child(Field::new().label("Sổ văn bản").required(!editing).child(
+                            if editing {
+                                div()
+                                    .child(
+                                        draft
+                                            .book
+                                            .read(cx)
+                                            .selected_value()
+                                            .and_then(|id| {
+                                                self.numbered_documents
+                                                    .books
+                                                    .iter()
+                                                    .find(|book| book.id == *id)
+                                            })
+                                            .map(document_book_label)
+                                            .unwrap_or_else(|| "Không tìm thấy sổ".into()),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Select::new(&draft.book)
+                                    .id("numbering-book")
+                                    .accessibility_label("Sổ văn bản")
+                                    .disabled(draft.busy)
+                                    .w_full()
+                                    .into_any_element()
+                            },
+                        ))
+                        .child(draft.fields.field_with_disabled(
+                            "numbering-kind",
+                            None,
+                            columns,
+                            &draft.errors,
+                            draft.busy,
+                        )),
                 ),
             )
             .when(!editing, |view| {
@@ -892,7 +971,7 @@ impl Shell {
             } else {
                 "Cấp số"
             })
-            .disabled(draft.choosing_file)
+            .disabled(draft.choosing_file || draft.busy || self.deleting_file.is_some())
             .loading(draft.busy)
             .on_click(
                 cx.listener(|shell, _, window, cx| shell.issue_numbered_document(window, cx)),
@@ -949,6 +1028,8 @@ impl Shell {
                         .child(caption(
                             if file_name.is_some() {
                                 "Thả tệp để thay thế"
+                            } else if draft.editing.is_some() {
+                                "Chưa có tệp"
                             } else {
                                 "Thả tệp vào đây"
                             },
@@ -983,7 +1064,7 @@ impl Shell {
                                         .outline()
                                         .icon(IconName::Paperclip)
                                         .label(if file_name.is_some() {
-                                            "Đổi tệp…"
+                                            "Chọn tệp thay thế…"
                                         } else {
                                             "Chọn tệp…"
                                         })
@@ -1097,7 +1178,7 @@ impl Shell {
         let (Some(store), Some(draft)) = (self.local_store.clone(), &mut self.numbering) else {
             return;
         };
-        if draft.choosing_file || draft.busy {
+        if draft.choosing_file || draft.busy || self.deleting_file.is_some() {
             return;
         }
         self.banner = None;
@@ -1116,6 +1197,10 @@ impl Shell {
         let suffix = suffix_text.chars().next();
         let issue_date = draft.fields.selected_date("date", cx);
         let summary = draft.fields.value("summary", cx);
+        let kind = draft.fields.value("numbering-kind", cx);
+        let kind = NumberedDocumentKind::ALL
+            .into_iter()
+            .find(|value| value.label() == kind);
         let case_name = draft.fields.value("case-name", cx);
         let selected_case = draft
             .case
@@ -1124,6 +1209,7 @@ impl Shell {
             .copied()
             .filter(|id| self.ledger.case(*id).is_some_and(|case| !case.trashed));
         let mut validation = crate::domain::Validation::default();
+        validation.require("numbering-kind", kind.is_some(), "Chọn loại văn bản.");
         validation.require(
             "case",
             editing.is_some() || draft.quick_case || selected_case.is_some(),
@@ -1187,7 +1273,7 @@ impl Shell {
         let subject = draft.case_subject.read(cx).selected_value().copied();
         let is_editing = editing.is_some();
         let id = editing.map_or_else(Id::new_v4, |document| document.id);
-        let mut document = NumberedDocument {
+        let document = NumberedDocument {
             id,
             book_id,
             case_id: editing
@@ -1197,6 +1283,9 @@ impl Shell {
             number: number.expect("validated number"),
             suffix,
             issue_date: issue_date.expect("validated date"),
+            kind,
+            numbered_at: None,
+            attachment_id: None,
             summary,
             notes: draft.fields.value("notes", cx),
             file_name: String::new(),
@@ -1204,7 +1293,7 @@ impl Shell {
         };
         let ledger = self.ledger.clone();
         let file = draft.file.clone();
-        let numbered = display_number(&document);
+        let numbered = document.display_number();
         let book_label = self
             .numbered_documents
             .books
@@ -1215,32 +1304,30 @@ impl Shell {
         draft.busy = true;
         self.run_job(
             move || {
-                if quick_case {
-                    document.case_id = store
-                        .create_incomplete_case(&case_name, subject, &ledger)?
-                        .id;
-                }
-                let saved = if is_editing {
-                    store.update_numbered_document(&document, file.as_deref())
+                if is_editing {
+                    store.update_numbered_document(&document, file.as_deref())?;
                 } else {
-                    store
-                        .save_numbered_document(
-                            document.clone(),
-                            file.as_deref().expect("validated file"),
-                        )
-                        .map(|_| ())
-                };
-                if saved.is_err() && quick_case {
-                    store.discard_incomplete_case(document.case_id)?;
+                    let file = file.as_deref().expect("validated file");
+                    if quick_case {
+                        store.save_numbered_document_with_case(
+                            document, file, &case_name, subject, &ledger,
+                        )?;
+                    } else {
+                        store.save_numbered_document(document, file)?;
+                    }
                 }
-                saved.map(|_| store.load())
+                Ok::<_, crate::store::StoreError>((
+                    store.load(),
+                    store.retry_case_file_cleanup().is_err(),
+                ))
             },
             move |shell, result, window, cx| {
                 if let Some(draft) = &mut shell.numbering {
                     draft.busy = false;
                 }
                 match result {
-                    Ok(reloaded) => {
+                    Ok((reloaded, cleanup_pending)) => {
+                        shell.file_cleanup_pending = cleanup_pending;
                         let reload_error = match reloaded {
                             Ok(ledger) => {
                                 shell.ledger = ledger;
@@ -1251,7 +1338,7 @@ impl Shell {
                         };
                         shell.back(window, cx);
                         shell.reload_numbered_documents(Some(id), cx);
-                        if !is_editing && shell.numbered_documents.selected(cx) != Some(id) {
+                        if shell.numbered_documents.selected(cx) != Some(id) {
                             shell.numbered_documents.search.update(cx, |state, cx| {
                                 state.set_value(String::new(), window, cx);
                             });
@@ -1284,8 +1371,12 @@ impl Shell {
         let Some(store) = self.local_store.clone() else {
             return;
         };
+        let had_file = self
+            .numbered_document(id)
+            .is_some_and(|document| !document.relative_path.is_empty());
         match store.delete_numbered_document(id) {
             Ok(()) => {
+                self.file_cleanup_pending = store.retry_case_file_cleanup().is_err();
                 if let Ok(ledger) = store.load() {
                     self.ledger = ledger;
                     self.refresh_lookups(cx);
@@ -1293,7 +1384,11 @@ impl Shell {
                 self.reload_numbered_documents(None, cx);
                 self.set_numbered_preview(false, window, cx);
                 window.push_notification(
-                    Notification::success("Đã xóa lần cấp số và tệp liên quan."),
+                    Notification::success(if had_file && !self.file_cleanup_pending {
+                        "Đã xóa lần cấp số và tệp liên quan."
+                    } else {
+                        "Đã xóa lần cấp số."
+                    }),
                     cx,
                 );
             }
@@ -1310,19 +1405,20 @@ impl Shell {
         let Some(document) = self.numbered_document(id) else {
             return;
         };
-        let title = format!("Xóa số văn bản {}?", display_number(document));
-        let description = self
-            .numbered_documents
-            .books
-            .iter()
-            .find(|book| book.id == document.book_id)
-            .map(|book| {
-                format!(
-                    "Số sẽ được giải phóng trong sổ {} và tệp gắn với lần cấp số sẽ bị xóa.",
-                    document_book_label(book)
-                )
-            })
-            .unwrap_or_else(|| "Số sẽ được giải phóng và tệp gắn với lần cấp số sẽ bị xóa.".into());
+        let number = document.display_number();
+        let title = self.document_book_code(document.book_id).map_or_else(
+            || format!("Xóa số {number}?"),
+            |book| format!("Xóa số {number} trong sổ {book}?"),
+        );
+        let has_file = !document.relative_path.is_empty();
+        let description = if has_file {
+            format!(
+                "Số sẽ được giải phóng trong sổ. Tệp «{}» cũng sẽ bị xóa.",
+                document.file_name
+            )
+        } else {
+            "Số sẽ được giải phóng trong sổ.".into()
+        };
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
@@ -1342,7 +1438,11 @@ impl Shell {
                         .child(
                             Button::new("confirm-delete-numbered-document")
                                 .danger()
-                                .label("Xóa số và tệp")
+                                .label(if has_file {
+                                    "Xóa số và tệp"
+                                } else {
+                                    "Xóa số"
+                                })
                                 .on_click({
                                     let owner = owner.clone();
                                     move |_, window, cx| {
@@ -1361,6 +1461,13 @@ impl Shell {
 
     fn numbered_file_source(&self, document: &NumberedDocument) -> Option<FileSource> {
         let store = self.local_store.as_ref()?;
+        if let Some(attachment_id) = document.attachment_id {
+            return Some(FileSource::Case(
+                store.clone(),
+                document.case_id,
+                attachment_id,
+            ));
+        }
         if document.relative_path.is_empty() {
             return None;
         }

@@ -1,4 +1,4 @@
-use chrono::{Datelike, NaiveDate};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -342,6 +342,46 @@ const fn default_document_book_id() -> Id {
     DEFAULT_DOCUMENT_BOOK_ID
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NumberedDocumentKind {
+    Minutes,
+    Decision,
+    ViolationMinutes,
+    SanctionDecision,
+    Other,
+}
+
+impl NumberedDocumentKind {
+    pub const ALL: [Self; 5] = [
+        Self::Minutes,
+        Self::Decision,
+        Self::ViolationMinutes,
+        Self::SanctionDecision,
+        Self::Other,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Minutes => "Biên bản",
+            Self::Decision => "Quyết định",
+            Self::ViolationMinutes => "BB VPHC",
+            Self::SanctionDecision => "QĐ XPHC",
+            Self::Other => "Khác",
+        }
+    }
+
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::Minutes => "minutes",
+            Self::Decision => "decision",
+            Self::ViolationMinutes => "violation_minutes",
+            Self::SanctionDecision => "sanction_decision",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumberedDocument {
     pub id: Id,
@@ -351,10 +391,37 @@ pub struct NumberedDocument {
     pub number: u64,
     pub suffix: Option<char>,
     pub issue_date: NaiveDate,
+    #[serde(default)]
+    pub kind: Option<NumberedDocumentKind>,
+    #[serde(default)]
+    pub numbered_at: Option<DateTime<FixedOffset>>,
+    #[serde(default)]
+    pub attachment_id: Option<Id>,
     pub summary: String,
     pub notes: String,
     pub file_name: String,
     pub relative_path: String,
+}
+
+impl NumberedDocument {
+    pub fn display_number(&self) -> String {
+        match self.suffix {
+            Some(suffix) => format!("{}/{suffix}", self.number),
+            None => self.number.to_string(),
+        }
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        self.kind
+            .map_or("Chưa phân loại", NumberedDocumentKind::label)
+    }
+
+    pub fn numbering_date_label(&self) -> String {
+        self.numbered_at.map_or_else(
+            || "Chưa ghi nhận".into(),
+            |date| date.format("%d/%m/%Y").to_string(),
+        )
+    }
 }
 
 impl Case {

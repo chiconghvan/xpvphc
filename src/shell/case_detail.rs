@@ -2,8 +2,10 @@ use super::Shell;
 use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec, Fields, Kind};
 use super::navigation::{CaseTab, Child};
-use super::widgets::{details, placeholder, section, small_table, text_cell};
-use crate::domain::{Attachment as Document, Case, Id, Outcome, format_date, money};
+use super::widgets::{details, placeholder, scene_title, section, small_table, text_cell};
+use crate::domain::{
+    Attachment as Document, Case, Id, NumberedDocumentKind, Outcome, format_date, money,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable, WindowExt,
@@ -16,7 +18,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, ExternalPaths, FocusHandle, PathPromptOptions, TestSupportExt, Window, div,
+    AnyElement, Context, ExternalPaths, FocusHandle, PathPromptOptions, TestSupportExt, Window,
+    div, rems,
 };
 use std::path::PathBuf;
 
@@ -41,6 +44,7 @@ const FILE_KINDS: &[&str] = &[
 ];
 
 pub struct DocumentDraft {
+    id: Id,
     case_id: Id,
     path: Option<PathBuf>,
     fields: Fields,
@@ -275,18 +279,45 @@ impl Shell {
 
     fn document_rows(&self, case: &Case, tab: CaseTab, cx: &Context<Self>) -> Vec<AnyElement> {
         let id = case.id;
+        let numbered_files: std::collections::HashMap<_, _> = self
+            .numbered_documents_for_case(id)
+            .filter_map(|document| Some((document.attachment_id?, document)))
+            .collect();
         case.attachments
             .iter()
-            .filter(|file| document_tab(&file.document_type) == tab)
-            .map(|document| {
+            .filter_map(|document| {
+                let numbered = numbered_files.get(&document.id).copied();
+                let file_tab = match numbered {
+                    Some(numbered) => match numbered.kind {
+                        Some(NumberedDocumentKind::ViolationMinutes) => CaseTab::Minutes,
+                        Some(NumberedDocumentKind::SanctionDecision) => CaseTab::Decision,
+                        _ => CaseTab::Documents,
+                    },
+                    None => document_tab(&document.document_type),
+                };
+                if file_tab != tab {
+                    return None;
+                }
                 let source = self
                     .local_store
                     .clone()
                     .map(|store| FileSource::Case(store, id, document.id));
-                let description = if document.folio.is_empty() {
+                let description = if let Some(numbered) = numbered {
+                    let date = numbered
+                        .numbered_at
+                        .map_or(numbered.issue_date, |time| time.date_naive());
+                    format!(
+                        "{} · Số {} · {}",
+                        numbered.kind_label(),
+                        numbered.display_number(),
+                        format_date(date),
+                    )
+                } else if document.document_type == "Văn bản cấp số" {
+                    "Chưa phân loại".into()
+                } else if document.folio.is_empty() {
                     document.document_type.clone()
                 } else {
-                    format!("{}  ·  Bút lục {}", document.document_type, document.folio)
+                    format!("{} · Bút lục {}", document.document_type, document.folio)
                 };
                 let view = self.file_card(
                     format!("document-{}", document.id),
@@ -296,23 +327,25 @@ impl Shell {
                     FileTarget::Case(id, document.id),
                     cx,
                 );
-                div()
-                    .id(format!("case-file-{}", document.id))
-                    .test_support()
-                    .aria_label(document.name.clone())
-                    .when_some(
-                        self.document_focus.as_ref().filter(|(id, _)| {
-                            *id == document.id
-                                && matches!(self.navigation.child(), Some(Child::Case(_, _)))
-                        }),
-                        |root, (_, focus)| {
-                            root.track_focus(focus).focus_visible(|style| {
-                                style.border_1().border_color(cx.theme().ring)
-                            })
-                        },
-                    )
-                    .child(view)
-                    .into_any_element()
+                Some(
+                    div()
+                        .id(format!("case-file-{}", document.id))
+                        .test_support()
+                        .aria_label(document.name.clone())
+                        .when_some(
+                            self.document_focus.as_ref().filter(|(id, _)| {
+                                *id == document.id
+                                    && matches!(self.navigation.child(), Some(Child::Case(_, _)))
+                            }),
+                            |root, (_, focus)| {
+                                root.track_focus(focus).focus_visible(|style| {
+                                    style.border_1().border_color(cx.theme().ring)
+                                })
+                            },
+                        )
+                        .child(view)
+                        .into_any_element(),
+                )
             })
             .collect()
     }
@@ -392,7 +425,9 @@ impl Shell {
     }
 
     fn open_document_sheet(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ledger.case(id).is_none_or(|case| case.trashed) {
+        if self.ledger.case(id).is_none_or(|case| case.trashed)
+            || self.document_draft.as_ref().is_some_and(|draft| draft.busy)
+        {
             return;
         }
         static FILE_FIELDS: &[FieldSpec] = &[
@@ -406,6 +441,7 @@ impl Shell {
             cx,
         );
         self.document_draft = Some(DocumentDraft {
+            id: Id::new_v4(),
             case_id: id,
             path: None,
             fields,
@@ -430,10 +466,28 @@ impl Shell {
                     |name| name.to_string_lossy().into_owned(),
                 );
             let error = draft.error.clone();
+            let save_owner = owner.clone();
+            let save = Button::new("store-document")
+                .primary()
+                .label("Lưu")
+                .accessibility_label("Lưu tài liệu vào hồ sơ")
+                .disabled(draft.path.is_none() || draft.busy)
+                .loading(draft.busy)
+                .on_click(move |_, window, cx| {
+                    let _ = save_owner.update(cx, |shell, cx| shell.save_document(window, cx));
+                });
             let body = v_flex()
                 .gap_4()
-                .child(draft.fields.grid(["file-kind"], 1, &[]))
-                .child(draft.fields.grid(["file-folio"], 1, &[]))
+                .child(
+                    draft
+                        .fields
+                        .grid_with_disabled(["file-kind"], 1, &[], draft.busy),
+                )
+                .child(
+                    draft
+                        .fields
+                        .grid_with_disabled(["file-folio"], 1, &[], draft.busy),
+                )
                 .child(
                     super::widgets::file_drop_zone("document-drop", "Tệp từ 1 byte đến 32 MB", cx)
                         .on_drop({
@@ -470,45 +524,47 @@ impl Shell {
                     ))
                 });
             sheet
-                .title("Thêm tài liệu hồ sơ")
+                .title(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .mr_2()
+                        .child(
+                            scene_title("Thêm tài liệu hồ sơ")
+                                .flex_basis(rems(0.0))
+                                .text_base()
+                                .whitespace_normal(),
+                        )
+                        .child(save.flex_none()),
+                )
                 .size(
                     (window.viewport_size().width - cx.theme().font_size)
                         .min(cx.theme().font_size * 28.0)
                         .max(cx.theme().font_size),
                 )
                 .child(body)
-                .footer(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("close-document")
-                                .outline()
-                                .label("Hủy")
-                                .disabled(draft.busy)
-                                .on_click(|_, window, cx| window.close_sheet(cx)),
-                        )
-                        .child(
-                            Button::new("store-document")
-                                .primary()
-                                .label("Lưu vào hồ sơ")
-                                .disabled(draft.path.is_none())
-                                .loading(draft.busy)
-                                .on_click({
-                                    let owner = owner.clone();
-                                    move |_, window, cx| {
-                                        owner
-                                            .update(cx, |shell, cx| shell.save_document(window, cx))
-                                            .ok();
-                                    }
-                                }),
-                        ),
-                )
+                .overlay_closable(!draft.busy)
+                .on_close({
+                    let owner = owner.clone();
+                    move |_, _, cx| {
+                        let _ = owner.update(cx, |shell, cx| {
+                            if shell
+                                .document_draft
+                                .as_ref()
+                                .is_some_and(|draft| !draft.busy)
+                            {
+                                shell.document_draft = None;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
         });
     }
 
     fn choose_document(&mut self, window: &Window, cx: &Context<Self>) {
-        let Some(id) = self.document_draft.as_ref().map(|draft| draft.case_id) else {
+        let Some(id) = self.document_draft.as_ref().map(|draft| draft.id) else {
             return;
         };
         let selection = cx.prompt_for_paths(PathPromptOptions {
@@ -526,7 +582,7 @@ impl Shell {
                     if shell
                         .document_draft
                         .as_ref()
-                        .is_some_and(|draft| draft.case_id == id)
+                        .is_some_and(|draft| draft.id == id)
                     {
                         shell.accept_document(&paths, window, cx);
                     }
@@ -616,7 +672,10 @@ impl Shell {
                             );
                         }
                         Err(error) => {
-                            if let Some(draft) = &mut shell.document_draft {
+                            if !window.has_active_sheet(cx) {
+                                shell.document_draft = None;
+                                shell.show_error(error.to_string(), window, cx);
+                            } else if let Some(draft) = &mut shell.document_draft {
                                 draft.error = Some(error.to_string());
                             }
                             window.refresh();

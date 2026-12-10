@@ -38,6 +38,7 @@ pub struct FieldSpec {
     pub required: bool,
     pub wide: bool,
     width: Option<f32>,
+    placeholder: Option<&'static str>,
 }
 
 impl FieldSpec {
@@ -49,6 +50,7 @@ impl FieldSpec {
             required: false,
             wide: false,
             width: None,
+            placeholder: None,
         }
     }
 
@@ -63,6 +65,11 @@ impl FieldSpec {
 
     pub const fn wide(mut self) -> Self {
         self.wide = true;
+        self
+    }
+
+    pub const fn placeholder(mut self, placeholder: &'static str) -> Self {
+        self.placeholder = Some(placeholder);
         self
     }
 }
@@ -402,7 +409,7 @@ impl Fields {
             Control::Select(state) => Select::new(state)
                 .id(spec.key)
                 .accessibility_label(label)
-                .placeholder("Chọn…")
+                .placeholder(spec.placeholder.unwrap_or("Chọn…"))
                 .disabled(disabled)
                 .w_full()
                 .into_any_element(),

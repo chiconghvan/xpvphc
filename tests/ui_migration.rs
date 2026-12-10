@@ -369,6 +369,9 @@ fn document_sheet_fits_a_narrow_case_profile(cx: &mut TestAppContext) {
     let ledger = so_xu_phat::demo::ledger();
     let case_id = ledger.cases[0].id;
     let (handle, shell) = open_shell(cx, ledger, 1440.0);
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("tai-lieu-ho-so.pdf");
+    std::fs::write(&file, b"%PDF-1.4 test fixture").unwrap();
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.click("open-case", cx);
@@ -391,17 +394,45 @@ fn document_sheet_fits_a_narrow_case_profile(cx: &mut TestAppContext) {
 
     let visual = VisualTestContext::from_window(handle.into(), cx);
     visual.simulate_resize(size(px(360.0), px(420.0)));
+    let settle_sheet = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(160));
+        cx.run_until_parked();
+    };
+    settle_sheet(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("choose-document").visible());
-        assert!(window.find("close-document").visible());
-        assert!(window.find("store-document").visible());
+        assert!(window.try_find("close-document").is_none());
+        let close = window.within("sheet-content").find("close");
+        let save = window.find("store-document");
+        assert!(save.visible() && close.visible());
+        assert!(save.bounds().right() < close.bounds().left());
+        assert_eq!(save.bounds().center().y, close.bounds().center().y);
+        assert!(save.bounds().bottom() < window.find("file-kind").bounds().top());
         window.press("escape", cx);
         assert!(!window.has_active_sheet(cx));
         assert_eq!(
             shell.read(cx).active_child(),
             Some(Child::Case(case_id, CaseTab::Documents))
         );
+        window.click("add-document", cx);
+    })
+    .unwrap();
+    settle_sheet(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("choose-document", cx);
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![file.clone()]));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("store-document", cx);
+        assert!(!window.has_active_sheet(cx));
+        assert!(window.find_by_label("Mở tệp tai-lieu-ho-so.pdf").visible());
     })
     .unwrap();
 }
@@ -566,6 +597,7 @@ fn record_primary_action_stays_visible_at_supported_window_sizes(cx: &mut TestAp
 #[gpui_kit::test]
 fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut TestAppContext) {
     use gpui_kit::{FileDropEvent, InputEvent};
+    use so_xu_phat::domain::NumberedDocumentKind;
     use so_xu_phat::shell::settings::AppSettings;
     use so_xu_phat::store::LocalStore;
 
@@ -667,6 +699,19 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
 
         drop_file(window, &file, cx);
         window.click("issue-numbered-document", cx);
+        assert!(store.numbered_documents().unwrap().is_empty());
+        assert!(store.load().unwrap().cases.is_empty());
+        window.within("numbering-kind").click("input", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(window.find("numbering-kind").value(), Some("BB VPHC"));
+        window.click("issue-numbered-document", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -676,6 +721,11 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert_eq!(documents[0].file_name, "van-ban.pdf");
         assert_eq!(documents[0].book_id, store.document_books().unwrap()[0].id);
         assert_eq!(documents[0].number, 1);
+        assert_eq!(
+            documents[0].kind,
+            Some(NumberedDocumentKind::ViolationMinutes)
+        );
+        assert!(documents[0].numbered_at.is_some());
         assert_eq!(documents[0].summary, "Thông báo kiểm tra");
         assert_eq!(shell.read(cx).active_child(), None);
 
@@ -684,7 +734,7 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert!(window.try_find("numbered-document-actions").is_none());
 
         window.click("numbered-document-search", cx);
-        window.input("s002", cx);
+        window.input("bb vphc", cx);
         window.click_at("table", point(px(100.0), px(55.0)), cx);
         window.press("escape", cx);
         assert!(window.try_find("numbered-document-preview").is_none());
@@ -695,6 +745,17 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert_eq!(
             shell.read(cx).active_child(),
             Some(Child::Case(documents[0].case_id, CaseTab::Overview))
+        );
+        let tab = window.within("case-tabs").find_by_label("BB VPHC");
+        let (tab_id, parent) = tab.path().split_last().unwrap();
+        window
+            .within(parent.last().unwrap().clone())
+            .click(tab_id.clone(), cx);
+        let card = window.within(format!("case-file-{}", documents[0].attachment_id.unwrap()));
+        let metadata = format!("BB VPHC · Số 1 · {}", documents[0].numbering_date_label());
+        assert_eq!(
+            card.find("file-description").value(),
+            Some(metadata.as_str())
         );
         window.press("escape", cx);
         window.click("hide-numbered-document-preview", cx);
@@ -716,12 +777,20 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         window.click("summary", cx);
         window.press("cmd-a", cx);
         window.input("Thông báo đã cập nhật", cx);
-        window.click("issue-numbered-document", cx);
+        window.within("numbering-kind").click("input", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
     })
     .unwrap();
     let copy = directory.path().join("ban-sao.pdf");
     assert!(cx.did_prompt_for_new_path());
     cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(window.find("numbering-kind").value(), Some("QĐ XPHC"));
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
     cx.run_until_parked();
     assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&file).unwrap());
     assert_eq!(
@@ -730,6 +799,7 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     );
 
     let document = store.numbered_documents().unwrap().remove(0);
+    assert_eq!(document.kind, Some(NumberedDocumentKind::SanctionDecision));
     let stored_file = directory.path().join(&document.relative_path);
     cx.update_window(handle.into(), |_, window, cx| {
         window.click("preview-edit-numbered-document", cx);
@@ -747,6 +817,9 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     let detached = store.numbered_documents().unwrap().remove(0);
     assert_eq!(detached.id, document.id);
     assert_eq!(detached.number, document.number);
+    assert_eq!(detached.kind, document.kind);
+    assert_eq!(detached.numbered_at, document.numbered_at);
+    assert!(detached.attachment_id.is_none());
     assert!(detached.relative_path.is_empty());
     assert!(
         store
@@ -771,6 +844,9 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     cx.run_until_parked();
     let reattached = store.numbered_documents().unwrap().remove(0);
     assert_eq!(reattached.id, document.id);
+    assert_eq!(reattached.kind, document.kind);
+    assert_eq!(reattached.numbered_at, document.numbered_at);
+    assert_ne!(reattached.attachment_id, document.attachment_id);
     assert!(directory.path().join(reattached.relative_path).is_file());
     assert_eq!(
         store
@@ -797,6 +873,13 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         window.input("Vụ việc ở sổ mặc định", cx);
         window.click("summary", cx);
         window.input("Văn bản ở sổ mặc định", cx);
+        window.within("numbering-kind").click("input", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         drop_file(window, &file, cx);
         window.click("issue-numbered-document", cx);
     })
@@ -859,6 +942,39 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         window.click("confirm-delete-numbered-document", cx);
         assert_eq!(store.numbered_documents().unwrap()[0].id, reattached.id);
         assert!(window.try_find("numbered-document-preview").is_none());
+    })
+    .unwrap();
+
+    // Legacy numbered documents have an issue date but no recorded numbering time.
+    rusqlite::Connection::open(store.path())
+        .unwrap()
+        .execute(
+            "UPDATE numbered_documents SET issue_date='2026-12-09', numbered_at='' WHERE id=?1",
+            [reattached.id.to_string()],
+        )
+        .unwrap();
+    cx.update_window(handle.into(), |_, window, cx| {
+        for page in [Page::Cases, Page::NumberedDocuments] {
+            let item = window.within("sidebar").find_by_label(page.label());
+            let row = item.path()[item.path().len() - 2].clone();
+            window.within(row).click("sidebar-item", cx);
+        }
+        window.click_at("table", point(px(100.0), px(55.0)), cx);
+        window.press("enter", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(reattached.case_id, CaseTab::Overview))
+        );
+        let tab = window.within("case-tabs").find_by_label("QĐ XPHC");
+        let (tab_id, parent) = tab.path().split_last().unwrap();
+        window
+            .within(parent.last().unwrap().clone())
+            .click(tab_id.clone(), cx);
+        let card = window.within(format!("case-file-{}", reattached.attachment_id.unwrap()));
+        assert_eq!(
+            card.find("file-description").value(),
+            Some("QĐ XPHC · Số 1 · 09/12/2026")
+        );
     })
     .unwrap();
 }

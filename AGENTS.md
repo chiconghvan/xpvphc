@@ -1,5 +1,11 @@
 # Hướng dẫn phát triển Sổ xử phạt
 
+## Kho dữ liệu demo cho kiểm thử
+
+- Trong mọi phiên kiểm thử ứng dụng cần dữ liệu mẫu, dùng kho `./demo-data` tại gốc repo. Đặt `AppSettings.storage_directory` thành đường dẫn tuyệt đối của `./demo-data` và `AppSettings.active_database_file` thành đường dẫn tuyệt đối của `./demo-data/quan-ly-xp-vphc.sqlite3`.
+- Dùng cả SQLite và các thư mục tệp trong `./demo-data`, như `vu-viec/` và `doi-tuong/` nếu có. Khi chạy bản thử riêng, truyền cấu hình demo vào phiên đó. Kiểm tra đường dẫn đang dùng trong **Cài đặt → Lưu trữ** trước khi thao tác.
+- Được phép tạo, sửa và xóa dữ liệu hoặc tệp trong kho demo để kiểm thử. Tái hiện lỗi trên dữ liệu demo hiện có trước khi tạo lại kho. Kiểm thử tự động cần fixture cô lập vẫn dùng kho tạm để kết quả không phụ thuộc vào trạng thái của kho demo.
+
 ## Giao diện GPUI Kit
 
 - Kiểm tra phiên bản trong Cargo.toml và Cargo.lock. Xác minh API từ source dependency và Story Gallery cùng phiên bản. Đọc GPUI Kit Design Guides và Coding Guides trước khi chọn component, thiết kế layout hoặc thay đổi tương tác.

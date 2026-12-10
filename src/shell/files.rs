@@ -3,13 +3,13 @@ use crate::domain::Id;
 use crate::store::{LocalStore, Result};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     attachment::{
-        Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentMedia,
-        AttachmentTitle,
+        Attachment, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle,
     },
     button::{Button, ButtonVariants},
     dialog::{DialogDescription, DialogFooter, DialogHeader, DialogTitle},
+    label::Label,
     notification::Notification,
 };
 use gpui_kit::prelude::*;
@@ -56,18 +56,31 @@ impl Shell {
     ) -> Attachment {
         let has_source = source.is_some();
         let deleting = self.deleting_file == Some(target);
+        let saving_number = matches!(target, FileTarget::Numbered(_))
+            && self.numbering.as_ref().is_some_and(|draft| draft.busy);
         let open_source = source.clone();
         let open_name = name.clone();
         let save_name = name.clone();
         let mut content =
             AttachmentContent::new().title(AttachmentTitle::new(name.clone()).whitespace_normal());
+        let has_description = description.is_some();
         if let Some(description) = description {
-            content = content.description(AttachmentDescription::new(description));
+            // AttachmentDescription truncates to one line even in a narrow preview.
+            content = content.child(
+                Label::new(description)
+                    .id("file-description")
+                    .text_xs()
+                    .line_height(gpui_kit::relative(1.25))
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal(),
+            );
         }
         Attachment::new()
             .id(key.clone())
             .tooltip(name.clone())
             .w_full()
+            // Horizontal Attachment uses a fixed chip height in Kit 0.13.0.
+            .when(has_description, |card| card.h_auto().py_2())
             .media(AttachmentMedia::new().child(Icon::new(IconName::FileText)))
             .content(content)
             .actions(
@@ -107,7 +120,7 @@ impl Shell {
                             .icon(IconName::Trash)
                             .accessibility_label(format!("Xóa tệp {name}"))
                             .tooltip("Xóa tệp…")
-                            .disabled(!has_source || self.deleting_file.is_some())
+                            .disabled(!has_source || saving_number || self.deleting_file.is_some())
                             .loading(deleting)
                             .on_click(cx.listener(move |shell, _, window, cx| {
                                 shell.confirm_file_deletion(target, &name, window, cx);
@@ -124,17 +137,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let title = format!("Xóa tệp {name}?");
+        let numbered = match target {
+            FileTarget::Numbered(id) => self.numbered_document(id),
+            FileTarget::Case(case, file) => self.numbered_document_for_attachment(case, file),
+            FileTarget::Subject(_) => None,
+        };
+        let mut description = "Tệp sẽ bị xóa khỏi hồ sơ và kho lưu trữ.".to_string();
+        if let Some(numbered) = numbered {
+            let number = numbered.display_number();
+            description.push_str(&self.document_book_code(numbered.book_id).map_or_else(
+                || format!(" Số {number} vẫn được giữ."),
+                |book| format!(" Số {number} trong sổ {book} vẫn được giữ."),
+            ));
+        }
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .child(
                     DialogHeader::new()
                         .child(DialogTitle::new().child(title.clone()))
-                        .child(DialogDescription::new().child(if matches!(target, FileTarget::Subject(_)) {
-                            "Tệp sẽ bị xóa khỏi hồ sơ và thư mục lưu trữ."
-                        } else {
-                            "Tệp sẽ bị xóa khỏi hồ sơ và thư mục lưu trữ. Số văn bản đã cấp vẫn được giữ."
-                        })),
+                        .child(DialogDescription::new().child(description.clone())),
                 )
                 .child(
                     DialogFooter::new()
@@ -215,6 +237,7 @@ impl Shell {
                         {
                             document.file_name.clear();
                             document.relative_path.clear();
+                            document.attachment_id = None;
                         }
                         if !cleanup_pending {
                             window.push_notification(Notification::success("Đã xóa tệp."), cx);
