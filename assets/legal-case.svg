@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Administrative case manager</title>
+  <desc id="desc">Flat macOS icon with stacked legal documents, balanced scales and a red administrative seal.</desc>
+  <!-- Transparent outer canvas; flat, editable vector shapes only. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#17477D"/>
+  <!-- Stacked sheets -->
+  <rect x="258" y="299" width="480" height="536" rx="34" fill="#92A9C3" transform="rotate(-9 498 567)"/>
+  <rect x="280" y="262" width="480" height="536" rx="34" fill="#C4D1E0" transform="rotate(-4 520 530)"/>
+  <!-- Main sheet with folded corner -->
+  <path d="M343 214 H640 L766 340 V774 Q766 810 730 810 H343 Q307 810 307 774 V250 Q307 214 343 214Z" fill="#F7F9FC"/>
+  <path d="M640 214 V305 Q640 340 675 340 H766Z" fill="#D5DFEB"/>
+  <!-- Scales of justice -->
+  <g fill="#17477D" stroke="#17477D" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="536" cy="276" r="10" stroke="none"/>
+    <path d="M536 288 V387 M498 390 H574 M442 310 Q468 318 501 303 Q536 289 571 303 Q604 318 630 310" fill="none" stroke-width="11"/>
+    <path d="M456 315 L426 365 H486Z M616 315 L586 365 H646Z" fill="none" stroke-width="5"/>
+    <path d="M421 365 H491 Q484 390 456 390 Q428 390 421 365Z M581 365 H651 Q644 390 616 390 Q588 390 581 365Z" stroke="none"/>
+  </g>
+  <!-- Document content -->
+  <g fill="#9AABC1">
+    <rect x="369" y="435" width="334" height="15" rx="7.5"/>
+    <rect x="369" y="474" width="270" height="15" rx="7.5"/>
+    <rect x="389" y="536" width="112" height="12" rx="6"/>
+    <rect x="553" y="536" width="126" height="12" rx="6"/>
+    <rect x="389" y="578" width="93" height="12" rx="6"/>
+    <rect x="553" y="578" width="108" height="12" rx="6"/>
+    <rect x="369" y="655" width="183" height="15" rx="7.5"/>
+    <rect x="369" y="695" width="153" height="15" rx="7.5"/>
+    <rect x="369" y="735" width="111" height="15" rx="7.5"/>
+  </g>
+  <g fill="none" stroke="#9AABC1" stroke-width="5" stroke-linejoin="round">
+    <rect x="369" y="520" width="334" height="84" rx="9"/>
+    <path d="M536 520 V604 M369 562 H703"/>
+  </g>
+  <!-- Abstract administrative seal, not an official emblem -->
+  <g fill="none" stroke="#D63B40">
+    <circle cx="657" cy="704" r="78" stroke-width="8"/>
+    <circle cx="657" cy="704" r="63" stroke-width="4"/>
+    <path d="M628 684 H686 M628 704 H686 M628 724 H686" stroke-width="9" stroke-linecap="round"/>
+  </g>
+</svg>

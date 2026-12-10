@@ -1,9 +1,9 @@
 use crate::domain::{
-    Attachment, Case, FieldError, Id, Ledger, NumberedDocument, Subject, SubjectSnapshot,
-    validate_case, validate_subject,
+    Attachment, Case, DEFAULT_DOCUMENT_BOOK_ID, DocumentBook, FieldError, Id, Ledger,
+    NumberedDocument, Subject, SubjectSnapshot, validate_case, validate_subject,
 };
 use chrono::NaiveDate;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -29,7 +29,13 @@ pub enum StoreError {
     Encoding(#[from] serde_json::Error),
     #[error("Tệp tài liệu cần dung lượng từ 1 byte đến 32 MB.")]
     AttachmentSize,
-    #[error("Số văn bản này đã được sử dụng.")]
+    #[error("Nhập tên sổ văn bản.")]
+    InvalidDocumentBookName,
+    #[error("Tên sổ văn bản này đã được sử dụng.")]
+    DuplicateDocumentBookName,
+    #[error("Sổ văn bản không còn trong kho dữ liệu.")]
+    DocumentBookNotFound,
+    #[error("Số văn bản này đã được sử dụng trong sổ.")]
     DuplicateDocumentNumber,
     #[error("Nhập số nguyên dương, trích yếu và số phụ là một chữ cái tiếng Anh.")]
     InvalidDocument,
@@ -57,6 +63,7 @@ impl LocalStore {
         ensure_column(&db, "cases", "name")?;
         ensure_column(&db, "cases", "trashed")?;
         ensure_column(&db, "attachments", "relative_path")?;
+        migrate_document_books(&mut db)?;
         migrate_business_codes(&mut db)?;
         Ok(Self { path })
     }
@@ -124,6 +131,7 @@ impl LocalStore {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|_| StoreError::NotAppDatabase)?;
+        migrate_document_books(&mut connection)?;
         migrate_business_codes(&mut connection)?;
         drop(connection);
         let store = Self {
@@ -412,25 +420,73 @@ impl LocalStore {
         Ok(())
     }
 
-    pub fn next_document_number(&self) -> Result<u64> {
+    pub fn document_books(&self) -> Result<Vec<DocumentBook>> {
         let db = open(&self.path)?;
-        let mut statement = db.prepare("SELECT number FROM numbered_documents ORDER BY number")?;
-        let used = statement
-            .query_map([], |row| row.get::<_, u64>(0))?
-            .collect::<std::result::Result<HashSet<_>, _>>()?;
-        Ok((1..).find(|number| !used.contains(number)).unwrap_or(1))
+        let mut statement =
+            db.prepare("SELECT id, name FROM document_books ORDER BY created_order DESC")?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, name) = row?;
+            Ok(DocumentBook {
+                id: id.parse().map_err(|_| StoreError::DocumentBookNotFound)?,
+                name,
+            })
+        })
+        .collect()
+    }
+
+    pub fn create_document_book(&self, name: &str) -> Result<DocumentBook> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(StoreError::InvalidDocumentBookName);
+        }
+        let id = Id::new_v4();
+        let inserted = open(&self.path)?.execute(
+            "INSERT INTO document_books(id, name) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
+            params![id.to_string(), name],
+        )?;
+        if inserted == 0 {
+            return Err(StoreError::DuplicateDocumentBookName);
+        }
+        Ok(DocumentBook {
+            id,
+            name: name.to_owned(),
+        })
+    }
+
+    pub fn next_document_number(&self, book_id: Id) -> Result<u64> {
+        let db = open(&self.path)?;
+        require_document_book(&db, book_id)?;
+        let mut statement = db.prepare(
+            "SELECT DISTINCT number FROM numbered_documents WHERE book_id=?1 ORDER BY number",
+        )?;
+        let numbers = statement.query_map([book_id.to_string()], |row| row.get::<_, u64>(0))?;
+        let mut next = 1;
+        for number in numbers {
+            match number? {
+                number if number == next => next += 1,
+                number if number > next => break,
+                _ => {}
+            }
+        }
+        Ok(next)
     }
 
     pub fn document_number_available(
         &self,
+        book_id: Id,
         number: u64,
         suffix: Option<char>,
         except: Option<Id>,
     ) -> Result<bool> {
+        let db = open(&self.path)?;
+        require_document_book(&db, book_id)?;
         let suffix = suffix
             .map(|value| value.to_ascii_lowercase().to_string())
             .unwrap_or_default();
-        Ok(open(&self.path)?.query_row("SELECT NOT EXISTS(SELECT 1 FROM numbered_documents WHERE number=?1 AND lower(suffix)=?2 AND (?3 IS NULL OR id<>?3))", params![number, suffix, except.map(|id| id.to_string())], |row| row.get(0))?)
+        number_available(&db, book_id, number, &suffix, except)
     }
 
     pub fn save_numbered_document(
@@ -466,10 +522,10 @@ impl LocalStore {
             .suffix
             .map(|value| value.to_ascii_lowercase().to_string())
             .unwrap_or_default();
-        let db = open(&self.path)?;
-        let tx = db.unchecked_transaction()?;
-        let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM numbered_documents WHERE number=?1 AND lower(suffix)=?2 AND id<>?3)", params![document.number, suffix, document.id.to_string()], |row| row.get(0))?;
-        if duplicate {
+        let mut db = open(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_document_book(&tx, document.book_id)?;
+        if !number_available(&tx, document.book_id, document.number, &suffix, None)? {
             return Err(StoreError::DuplicateDocumentNumber);
         }
         let case_code: String = tx
@@ -486,14 +542,7 @@ impl LocalStore {
             .join("vu-viec")
             .join(&case_code);
         fs::create_dir_all(&directory)?;
-        let filename = format!(
-            "{}-{}.{}",
-            document.number,
-            document.suffix.unwrap_or(' '),
-            extension
-        )
-        .replace(' ', "");
-        fs::write(directory.join(&filename), &bytes)?;
+        let filename = format!("document-{}.{extension}", document.id);
         document.file_name = source.file_name().map_or_else(
             || "Tài liệu".into(),
             |name| name.to_string_lossy().into_owned(),
@@ -527,38 +576,43 @@ impl LocalStore {
                 document.relative_path
             ],
         )?;
-        tx.execute("INSERT INTO numbered_documents(id,case_id,number,suffix,issue_date,summary,notes,file_name,relative_path) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(id) DO UPDATE SET case_id=excluded.case_id,number=excluded.number,suffix=excluded.suffix,issue_date=excluded.issue_date,summary=excluded.summary,notes=excluded.notes,file_name=excluded.file_name,relative_path=excluded.relative_path", params![document.id.to_string(), document.case_id.to_string(), document.number, suffix, document.issue_date.to_string(), document.summary, document.notes, document.file_name, document.relative_path])?;
-        tx.commit()?;
+        tx.execute(
+            "INSERT INTO numbered_documents(id,book_id,case_id,number,suffix,issue_date,summary,notes,file_name,relative_path)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![document.id.to_string(), document.book_id.to_string(), document.case_id.to_string(),
+                document.number, suffix, document.issue_date.to_string(), document.summary,
+                document.notes, document.file_name, document.relative_path],
+        )?;
+        let path = directory.join(filename);
+        fs::write(&path, &bytes)?;
+        if let Err(error) = tx.commit() {
+            let _ = fs::remove_file(path);
+            return Err(error.into());
+        }
         Ok(document)
     }
 
     pub fn delete_numbered_document(&self, id: Id) -> Result<()> {
         let mut db = open(&self.path)?;
         let tx = db.transaction()?;
-        let (relative_path, case_id, number, suffix): (String, String, u64, String) = tx
+        let (relative_path, case_id): (String, String) = tx
             .query_row(
-                "SELECT relative_path,case_id,number,suffix FROM numbered_documents WHERE id=?1",
+                "SELECT relative_path,case_id FROM numbered_documents WHERE id=?1",
                 [id.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .map_err(|_| StoreError::NotFound)?;
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
         let payload: String =
             tx.query_row("SELECT payload FROM cases WHERE id=?1", [&case_id], |row| {
                 row.get(0)
             })?;
         let mut case: Case = serde_json::from_str(&payload)?;
-        let folio = format!("{number}{suffix}");
-        if let Some(attachment) = case.attachments.iter().find(|attachment| {
-            attachment.document_type == "Văn bản cấp số" && attachment.folio == folio
-        }) {
-            tx.execute(
-                "DELETE FROM attachments WHERE id=?1",
-                [attachment.id.to_string()],
-            )?;
+        if let Some(attachment_id) = numbered_attachment_id(&tx, &case_id, &relative_path)? {
+            tx.execute("DELETE FROM attachments WHERE id=?1", [&attachment_id])?;
+            case.attachments
+                .retain(|attachment| attachment.id.to_string() != attachment_id);
         }
-        case.attachments.retain(|attachment| {
-            !(attachment.document_type == "Văn bản cấp số" && attachment.folio == folio)
-        });
         tx.execute(
             "UPDATE cases SET payload=?1 WHERE id=?2",
             params![serde_json::to_string(&case)?, case_id],
@@ -568,6 +622,9 @@ impl LocalStore {
             [id.to_string()],
         )?;
         tx.commit()?;
+        if relative_path.is_empty() {
+            return Ok(());
+        }
         let path = self
             .path
             .parent()
@@ -597,29 +654,27 @@ impl LocalStore {
             .suffix
             .map(|value| value.to_ascii_lowercase().to_string())
             .unwrap_or_default();
-        let db = open(&self.path)?;
-        let tx = db.unchecked_transaction()?;
-        let duplicate: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM numbered_documents WHERE number=?1 AND lower(suffix)=?2 AND id<>?3)", params![document.number, suffix, document.id.to_string()], |row| row.get(0))?;
-        if duplicate {
+        let mut db = open(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (case_id, old_path): (String, String) = tx
+            .query_row(
+                "SELECT case_id,relative_path FROM numbered_documents WHERE id=?1 AND book_id=?2",
+                params![document.id.to_string(), document.book_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or(StoreError::NotFound)?;
+        if !number_available(
+            &tx,
+            document.book_id,
+            document.number,
+            &suffix,
+            Some(document.id),
+        )? {
             return Err(StoreError::DuplicateDocumentNumber);
         }
-        let old_number: u64 = tx
-            .query_row(
-                "SELECT number FROM numbered_documents WHERE id=?1",
-                [document.id.to_string()],
-                |row| row.get(0),
-            )
-            .map_err(|_| StoreError::NotFound)?;
-        let old_suffix: String = tx.query_row(
-            "SELECT suffix FROM numbered_documents WHERE id=?1",
-            [document.id.to_string()],
-            |row| row.get(0),
-        )?;
-        let old_folio = format!("{}{}", old_number, old_suffix);
-        let folio = format!("{}{}", document.number, suffix);
-        let mut updated_relative_path = document.relative_path.clone();
-        let mut replaced_file_path = None;
-        if let Some(source) = source {
+        let root = self.path.parent().unwrap_or(Path::new("."));
+        let replacement = if let Some(source) = source {
             let bytes = fs::read(source)?;
             if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
                 return Err(StoreError::AttachmentSize);
@@ -636,64 +691,66 @@ impl LocalStore {
             {
                 return Err(StoreError::InvalidDocument);
             }
-            let old_path = self
-                .path
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join(&document.relative_path);
-            replaced_file_path = Some(old_path.clone());
-            let parent = old_path.parent().unwrap_or(Path::new("."));
-            let filename = format!("document-{}.{}", document.id, extension);
-            let absolute = parent.join(&filename);
-            fs::write(&absolute, &bytes)?;
-            updated_relative_path = Path::new(&document.relative_path)
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join(&filename)
-                .to_string_lossy()
-                .into_owned();
-        }
+            let case_code: String =
+                tx.query_row("SELECT code FROM cases WHERE id=?1", [&case_id], |row| {
+                    row.get(0)
+                })?;
+            let path = format!("vu-viec/{case_code}/document-{}.{extension}", Id::new_v4());
+            let name = source.file_name().map_or_else(
+                || "Tài liệu".into(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            Some((path, name, bytes))
+        } else {
+            None
+        };
         let mut case: Case = serde_json::from_str(&tx.query_row::<String, _, _>(
             "SELECT payload FROM cases WHERE id=?1",
-            [document.case_id.to_string()],
+            [&case_id],
             |row| row.get(0),
         )?)?;
-        if let Some(attachment) = case.attachments.iter_mut().find(|attachment| {
-            attachment.document_type == "Văn bản cấp số" && attachment.folio == old_folio
-        }) {
-            attachment.folio = folio;
-            if let Some(source) = source {
-                let bytes = fs::read(source)?;
+        if let Some(attachment_id) = numbered_attachment_id(&tx, &case_id, &old_path)?
+            && let Some(attachment) = case
+                .attachments
+                .iter_mut()
+                .find(|attachment| attachment.id.to_string() == attachment_id)
+        {
+            attachment.folio = format!("{}{suffix}", document.number);
+            if let Some((path, name, bytes)) = &replacement {
                 tx.execute(
-                    "UPDATE attachments SET payload=?1 WHERE id=?2",
-                    params![bytes, attachment.id.to_string()],
+                    "UPDATE attachments SET payload=?1,relative_path=?2 WHERE id=?3",
+                    params![bytes, path, attachment_id],
                 )?;
-                attachment.name = source.file_name().map_or_else(
-                    || "Tài liệu".into(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
+                attachment.name.clone_from(name);
                 attachment.bytes = bytes.len() as u64;
             }
         }
         tx.execute(
             "UPDATE cases SET payload=?1 WHERE id=?2",
-            params![serde_json::to_string(&case)?, document.case_id.to_string()],
+            params![serde_json::to_string(&case)?, case_id],
         )?;
-        let changed = tx.execute("UPDATE numbered_documents SET number=?1,suffix=?2,issue_date=?3,summary=?4,notes=?5,file_name=COALESCE(?6,file_name),relative_path=?7 WHERE id=?8", params![document.number, suffix, document.issue_date.to_string(), document.summary, document.notes, source.and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned()), updated_relative_path, document.id.to_string()])?;
-        if changed == 0 {
-            return Err(StoreError::NotFound);
-        }
-        tx.commit()?;
-        if let Some(old_path) = replaced_file_path {
-            if old_path
-                != self
-                    .path
-                    .parent()
-                    .unwrap_or(Path::new("."))
-                    .join(updated_relative_path)
-            {
-                let _ = fs::remove_file(old_path);
+        tx.execute(
+            "UPDATE numbered_documents SET number=?1,suffix=?2,issue_date=?3,summary=?4,notes=?5,
+                 file_name=COALESCE(?6,file_name),relative_path=COALESCE(?7,relative_path) WHERE id=?8",
+            params![document.number, suffix, document.issue_date.to_string(), document.summary,
+                document.notes, replacement.as_ref().map(|(_, name, _)| name),
+                replacement.as_ref().map(|(path, _, _)| path), document.id.to_string()],
+        )?;
+        if let Some((path, _, bytes)) = replacement {
+            let path = root.join(path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
             }
+            fs::write(&path, bytes)?;
+            if let Err(error) = tx.commit() {
+                let _ = fs::remove_file(path);
+                return Err(error.into());
+            }
+            if !old_path.is_empty() {
+                let _ = fs::remove_file(root.join(old_path));
+            }
+        } else {
+            tx.commit()?;
         }
         Ok(())
     }
@@ -774,7 +831,7 @@ impl LocalStore {
 
     pub fn numbered_documents(&self) -> Result<Vec<NumberedDocument>> {
         let db = open(&self.path)?;
-        let mut statement = db.prepare("SELECT id,case_id,number,suffix,issue_date,summary,notes,file_name,relative_path FROM numbered_documents ORDER BY number")?;
+        let mut statement = db.prepare("SELECT id,case_id,number,suffix,issue_date,summary,notes,file_name,relative_path,book_id FROM numbered_documents ORDER BY number, suffix, id")?;
         let rows = statement.query_map([], |row| {
             let suffix: String = row.get(3)?;
             let issue_date: String = row.get(4)?;
@@ -788,13 +845,27 @@ impl LocalStore {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, case_id, number, suffix, date, summary, notes, file_name, relative_path) =
-                row?;
+            let (
+                id,
+                case_id,
+                number,
+                suffix,
+                date,
+                summary,
+                notes,
+                file_name,
+                relative_path,
+                book_id,
+            ) = row?;
             Ok(NumberedDocument {
                 id: id.parse().map_err(|_| StoreError::NotFound)?,
+                book_id: book_id
+                    .parse()
+                    .map_err(|_| StoreError::DocumentBookNotFound)?,
                 case_id: case_id.parse().map_err(|_| StoreError::NotFound)?,
                 number,
                 suffix: suffix.chars().next(),
@@ -831,6 +902,86 @@ fn open(path: &Path) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?)
+}
+
+fn migrate_document_books(db: &mut Connection) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS document_books (
+            created_order INTEGER PRIMARY KEY,
+            id TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(trim(name)) > 0)
+        );",
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO document_books(id, name) VALUES (?1, ?2)",
+        params![DEFAULT_DOCUMENT_BOOK_ID.to_string(), "Sổ văn bản mặc định"],
+    )?;
+    let has_book_id = {
+        let mut columns = tx.prepare("PRAGMA table_info(numbered_documents)")?;
+        let names = columns.query_map([], |row| row.get::<_, String>(1))?;
+        names
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == "book_id")
+    };
+    if !has_book_id {
+        tx.execute_batch(&format!(
+            "ALTER TABLE numbered_documents ADD COLUMN book_id TEXT NOT NULL DEFAULT '{DEFAULT_DOCUMENT_BOOK_ID}';"
+        ))?;
+    }
+    tx.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS numbered_documents_book_number
+             ON numbered_documents(book_id, number, lower(suffix));",
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn require_document_book(db: &Connection, id: Id) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM document_books WHERE id=?1)",
+        [id.to_string()],
+        |row| row.get(0),
+    )?;
+    if exists {
+        Ok(())
+    } else {
+        Err(StoreError::DocumentBookNotFound)
+    }
+}
+
+fn number_available(
+    db: &Connection,
+    book_id: Id,
+    number: u64,
+    suffix: &str,
+    except: Option<Id>,
+) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM numbered_documents
+         WHERE book_id=?1 AND number=?2 AND lower(suffix)=?3 AND (?4 IS NULL OR id<>?4))",
+        params![
+            book_id.to_string(),
+            number,
+            suffix,
+            except.map(|id| id.to_string())
+        ],
+        |row| row.get(0),
+    )?)
+}
+
+fn numbered_attachment_id(db: &Connection, case_id: &str, path: &str) -> Result<Option<String>> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    Ok(db
+        .query_row(
+            "SELECT id FROM attachments WHERE case_id=?1 AND relative_path=?2",
+            params![case_id, path],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 fn migrate_business_codes(db: &mut Connection) -> Result<()> {
@@ -1046,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn numbered_document_uses_shared_sequence_and_deletes_its_case_attachment() {
+    fn numbered_documents_use_book_sequences_and_distinct_attachments() {
         let directory = tempfile::tempdir().unwrap();
         let store = LocalStore::open(directory.path()).unwrap();
         let mut ledger = Ledger::default();
@@ -1058,6 +1209,7 @@ mod tests {
         fs::write(&source, b"pdf bytes").unwrap();
         let document = NumberedDocument {
             id: Id::new_v4(),
+            book_id: DEFAULT_DOCUMENT_BOOK_ID,
             case_id: case.id,
             number: 1,
             suffix: Some('a'),
@@ -1068,20 +1220,113 @@ mod tests {
             relative_path: String::new(),
         };
         let saved = store.save_numbered_document(document, &source).unwrap();
-        assert_eq!(store.next_document_number().unwrap(), 2);
-        assert!(!store.document_number_available(1, Some('A'), None).unwrap());
+        let book = store.create_document_book(" Sổ 2027 ").unwrap();
+        assert_eq!(store.document_books().unwrap()[0], book);
+        assert_eq!(book.name, "Sổ 2027");
+        assert!(matches!(
+            store.create_document_book("Sổ 2027"),
+            Err(StoreError::DuplicateDocumentBookName)
+        ));
+        assert_eq!(store.next_document_number(book.id).unwrap(), 1);
+        let other_source = directory.path().join("van-ban-khac.pdf");
+        fs::write(&other_source, b"other pdf bytes").unwrap();
+        let other = store
+            .save_numbered_document(
+                NumberedDocument {
+                    id: Id::new_v4(),
+                    book_id: book.id,
+                    ..saved.clone()
+                },
+                &other_source,
+            )
+            .unwrap();
+        assert_ne!(other.relative_path, saved.relative_path);
+        assert_eq!(store.next_document_number(book.id).unwrap(), 2);
+        assert!(matches!(
+            store.save_numbered_document(
+                NumberedDocument {
+                    id: Id::new_v4(),
+                    ..other.clone()
+                },
+                &other_source
+            ),
+            Err(StoreError::DuplicateDocumentNumber)
+        ));
+        assert_eq!(
+            store
+                .next_document_number(DEFAULT_DOCUMENT_BOOK_ID)
+                .unwrap(),
+            2
+        );
+        assert!(
+            !store
+                .document_number_available(DEFAULT_DOCUMENT_BOOK_ID, 1, Some('A'), None)
+                .unwrap()
+        );
         let path = directory.path().join(&saved.relative_path);
         assert!(path.is_file());
-        assert_eq!(store.load().unwrap().cases[0].attachments.len(), 1);
+        assert_eq!(store.load().unwrap().cases[0].attachments.len(), 2);
         let mut edited = saved.clone();
+        edited.relative_path.clear();
         edited.number = 3;
         edited.suffix = Some('b');
         store.update_numbered_document(&edited, None).unwrap();
         assert_eq!(store.load().unwrap().cases[0].attachments[0].folio, "3b");
         store.delete_numbered_document(saved.id).unwrap();
         assert!(!path.exists());
-        assert!(store.load().unwrap().cases[0].attachments.is_empty());
-        assert_eq!(store.next_document_number().unwrap(), 1);
+        let ledger = store.load().unwrap();
+        assert_eq!(ledger.cases[0].attachments.len(), 1);
+        assert_eq!(ledger.cases[0].attachments[0].name, "van-ban-khac.pdf");
+        assert_eq!(
+            fs::read(directory.path().join(&other.relative_path)).unwrap(),
+            b"other pdf bytes"
+        );
+        assert_eq!(store.numbered_documents().unwrap(), vec![other]);
+        assert_eq!(
+            store
+                .next_document_number(DEFAULT_DOCUMENT_BOOK_ID)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn legacy_documents_keep_their_number_and_path_in_the_default_book() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let id = Id::new_v4();
+        let case_id = Id::new_v4();
+        let db = open(store.path()).unwrap();
+        db.execute_batch(
+            "DROP TABLE numbered_documents;
+             DROP TABLE document_books;
+             CREATE TABLE numbered_documents (
+                 id TEXT PRIMARY KEY, case_id TEXT NOT NULL, number INTEGER NOT NULL,
+                 suffix TEXT NOT NULL, issue_date TEXT NOT NULL, summary TEXT NOT NULL,
+                 notes TEXT NOT NULL, file_name TEXT NOT NULL, relative_path TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        let path = "vu-viec/VV-1/1-a.pdf";
+        db.execute(
+            "INSERT INTO numbered_documents VALUES (?1,?2,1,'a','2026-12-09','Trích yếu','','Tệp.pdf',?3)",
+            params![id.to_string(), case_id.to_string(), path],
+        ).unwrap();
+        drop(db);
+
+        for _ in 0..2 {
+            let reopened = LocalStore::open_file(store.path()).unwrap();
+            let books = reopened.document_books().unwrap();
+            assert_eq!(books.len(), 1);
+            assert_eq!(books[0].id, DEFAULT_DOCUMENT_BOOK_ID);
+            let documents = reopened.numbered_documents().unwrap();
+            assert_eq!(documents[0].id, id);
+            assert_eq!(documents[0].book_id, books[0].id);
+            assert_eq!(documents[0].number, 1);
+            assert_eq!(documents[0].suffix, Some('a'));
+            assert_eq!(documents[0].relative_path, path);
+            assert_eq!(reopened.next_document_number(books[0].id).unwrap(), 2);
+        }
     }
 
     #[test]

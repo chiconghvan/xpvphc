@@ -923,8 +923,8 @@ impl Shell {
                 if let Some(draft) = &self.record {
                     draft.select_new_subject(&self.ledger, id, window, cx);
                 }
-            } else if self.page() == super::navigation::Page::NumberedDocuments {
-                self.numbering.case_subject.update(cx, |picker, cx| {
+            } else if let Some(draft) = &self.numbering {
+                draft.case_subject.update(cx, |picker, cx| {
                     picker.set_items(
                         SearchableVec::new(super::subject_picker_options(&self.ledger)),
                         window,

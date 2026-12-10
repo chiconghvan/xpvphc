@@ -1,6 +1,6 @@
 use gpui_kit::base::Root;
 use gpui_kit::component::{ActiveTheme, WindowExt};
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle, point, px, size,
 };
@@ -91,13 +91,9 @@ fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppC
                 assert!(window.find("table").bounds().origin.y < px(200.0));
             }
             if page == Page::NumberedDocuments {
-                assert!(window.find("numbered-file").visible());
-                assert!(window.find("issue-numbered-document").visible());
-                window.click("quick-create-case", cx);
-                window.render_frame(cx);
-                assert!(window.find_by_label("Tên vụ việc mới").visible());
-                assert!(window.find("numbering-case-subject").visible());
-                assert!(window.find("numbering-add-subject").visible());
+                assert!(window.find("new-numbered-document").visible());
+                window.click("new-numbered-document", cx);
+                assert_eq!(shell.read(cx).active_child(), None);
             }
         }
         window.within("settings-menu").click("sidebar-item", cx);
@@ -384,6 +380,173 @@ fn resizing_overlays_preview_and_keeps_editor_footer_visible(cx: &mut TestAppCon
         let table = window.find("table").bounds();
         let preview = window.find("case-preview").bounds();
         assert!(preview.origin.x >= table.right());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut TestAppContext) {
+    use gpui_kit::{FileDropEvent, InputEvent};
+    use so_xu_phat::shell::settings::AppSettings;
+    use so_xu_phat::store::LocalStore;
+
+    fn drop_file(window: &mut gpui_kit::Window, file: &std::path::Path, cx: &mut gpui_kit::App) {
+        let position = window.find("numbering-file-drop").bounds().center();
+        window.dispatch_event(
+            FileDropEvent::Entered {
+                position,
+                paths: gpui_kit::ExternalPaths(std::iter::once(file.to_owned()).collect()),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(FileDropEvent::Pending { position }.to_platform_input(), cx);
+        window.render_frame(cx);
+        assert!(cx.has_active_drag());
+        window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+        window.dispatch_event(FileDropEvent::Ended.to_platform_input(), cx);
+        window.render_frame(cx);
+        assert!(window.find("remove-numbered-file").visible());
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("van-ban.pdf");
+    std::fs::write(&file, b"%PDF-1.4 test fixture").unwrap();
+    let store = LocalStore::open(directory.path()).unwrap();
+    let settings = AppSettings {
+        storage_directory: directory.path().to_owned(),
+        window_size: Some([1440.0, 900.0]),
+        ..AppSettings::default()
+    };
+    cx.update(so_xu_phat::init);
+    let mut shell = None;
+    let handle = cx.open_window(size(px(1440.0), px(900.0)), |window, cx| {
+        let view = so_xu_phat::build_view_with_store(
+            store.load().unwrap(),
+            store.clone(),
+            settings,
+            window,
+            cx,
+        );
+        shell = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let shell = shell.unwrap();
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_accessibility_activation();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within("settings-menu").click("sidebar-item", cx);
+        let tab = window.within("settings-tabs").find_by_label("Sổ văn bản");
+        let (tab_id, parent) = tab.path().split_last().unwrap();
+        window
+            .within(parent.last().unwrap().clone())
+            .click(tab_id.clone(), cx);
+        window.click("new-document-book-name", cx);
+        window.input("Sổ văn bản kiểm tra", cx);
+        window.click("create-document-book", cx);
+        assert_eq!(store.document_books().unwrap().len(), 2);
+        assert_eq!(
+            store.document_books().unwrap()[0].name,
+            "Sổ văn bản kiểm tra"
+        );
+
+        let item = window
+            .within("sidebar")
+            .find_by_label(Page::NumberedDocuments.label());
+        let row = item.path()[item.path().len() - 2].clone();
+        window.within(row).click("sidebar-item", cx);
+        window.click("new-numbered-document", cx);
+        assert_eq!(shell.read(cx).active_child(), Some(Child::NumberDocument));
+        window.click("issue-numbered-document", cx);
+        assert!(store.numbered_documents().unwrap().is_empty());
+        assert_eq!(shell.read(cx).active_child(), Some(Child::NumberDocument));
+
+        window.click_at("quick-create-case", point(px(10.0), px(10.0)), cx);
+        window.click("case-name", cx);
+        window.input("Kiểm tra cấp số", cx);
+        window.click("summary", cx);
+        window.input("Thông báo kiểm tra", cx);
+
+        drop_file(window, &file, cx);
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        let documents = store.numbered_documents().unwrap();
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].file_name, "van-ban.pdf");
+        assert_eq!(documents[0].book_id, store.document_books().unwrap()[0].id);
+        assert_eq!(documents[0].number, 1);
+        assert_eq!(documents[0].summary, "Thông báo kiểm tra");
+        assert_eq!(shell.read(cx).active_child(), None);
+
+        window.click("numbered-document-search", cx);
+        window.input("so van ban kiem tra", cx);
+        window.click_at("table", point(px(100.0), px(55.0)), cx);
+        window.press("enter", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(documents[0].case_id, CaseTab::Overview))
+        );
+        window.press("escape", cx);
+        window.click("numbered-document-actions", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::EditNumberedDocument)
+        );
+        window.click("summary", cx);
+        window.press("cmd-a", cx);
+        window.input("Thông báo đã cập nhật", cx);
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        store.numbered_documents().unwrap()[0].summary,
+        "Thông báo đã cập nhật"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("new-numbered-document", cx);
+        window.within("numbering-book").click("input", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click_at("quick-create-case", point(px(10.0), px(10.0)), cx);
+        window.click("case-name", cx);
+        window.input("Vụ việc ở sổ mặc định", cx);
+        window.click("summary", cx);
+        window.input("Văn bản ở sổ mặc định", cx);
+        drop_file(window, &file, cx);
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let documents = store.numbered_documents().unwrap();
+    assert_eq!(documents.len(), 2);
+    assert!(documents.iter().any(|document| document.book_id
+        == so_xu_phat::domain::DEFAULT_DOCUMENT_BOOK_ID
+        && document.number == 1));
+
+    visual.simulate_resize(size(px(320.0), px(240.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("new-numbered-document", cx);
+        let submit = window.find("issue-numbered-document").bounds();
+        let cancel = window.find("cancel-numbered-document").bounds();
+        assert!(submit.bottom() <= px(240.0) && submit.right() <= px(320.0));
+        assert!(cancel.bottom() <= px(240.0) && cancel.right() <= px(320.0));
+        window.press("escape", cx);
+        assert_eq!(shell.read(cx).active_child(), None);
     })
     .unwrap();
 }

@@ -337,9 +337,23 @@ pub struct Case {
     pub attachments: Vec<Attachment>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentBook {
+    pub id: Id,
+    pub name: String,
+}
+
+pub const DEFAULT_DOCUMENT_BOOK_ID: Id = Id::from_u128(1);
+
+const fn default_document_book_id() -> Id {
+    DEFAULT_DOCUMENT_BOOK_ID
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NumberedDocument {
     pub id: Id,
+    #[serde(default = "default_document_book_id")]
+    pub book_id: Id,
     pub case_id: Id,
     pub number: u64,
     pub suffix: Option<char>,

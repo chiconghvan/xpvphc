@@ -2,7 +2,7 @@ use crate::domain::{FieldError, parse_date};
 use chrono::NaiveDate;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, IndexPath,
+    ActiveTheme, Disableable, IndexPath,
     calendar::Date,
     date_picker::{DatePicker, DatePickerState},
     form::{Field, Form},
@@ -153,11 +153,16 @@ impl Fields {
     }
 
     pub fn date(&self, key: &str, cx: &App) -> Option<NaiveDate> {
+        self.selected_date(key, cx)
+            .and_then(|date| parse_date(&date.to_string()))
+    }
+
+    pub fn selected_date(&self, key: &str, cx: &App) -> Option<NaiveDate> {
         let Control::Date(state) = &self.controls[key].1 else {
             return None;
         };
         match state.read(cx).date() {
-            Date::Single(Some(date)) => parse_date(&date.to_string()),
+            Date::Single(Some(date)) => date.to_string().parse().ok(),
             _ => None,
         }
     }
@@ -218,12 +223,27 @@ impl Fields {
         columns: usize,
         errors: &[FieldError],
     ) -> Field {
+        self.field_with_disabled(key, label, columns, errors, false)
+    }
+
+    pub fn field_with_disabled(
+        &self,
+        key: &str,
+        label: Option<&'static str>,
+        columns: usize,
+        errors: &[FieldError],
+        disabled: bool,
+    ) -> Field {
         let (spec, control) = &self.controls[key];
         let label = label.unwrap_or(spec.label);
         let error = errors.iter().find(|error| error.field == key);
         let input: AnyElement = match control {
             Control::Text(state) => {
-                let input = Input::new(state).id(spec.key).aria_label(label).w_full();
+                let input = Input::new(state)
+                    .id(spec.key)
+                    .aria_label(label)
+                    .disabled(disabled)
+                    .w_full();
                 if error.is_some() {
                     let message = error.expect("invalid input has a field error").message;
                     InputGroup::new(format!("{}-validation", spec.key))
@@ -248,21 +268,25 @@ impl Fields {
             Control::Long(state) => Textarea::new(state)
                 .accessibility_id(spec.key)
                 .aria_label(label)
+                .disabled(disabled)
                 .w_full()
                 .into_any_element(),
             Control::Date(state) => DatePicker::new(state)
                 .placeholder("dd/mm/yyyy")
                 .cleanable(true)
+                .disabled(disabled)
                 .w_full()
                 .into_any_element(),
             Control::Number(state) => NumberInput::new(state)
                 .accessibility_label(label)
+                .disabled(disabled)
                 .w_full()
                 .into_any_element(),
             Control::Select(state) => Select::new(state)
                 .id(spec.key)
                 .accessibility_label(label)
                 .placeholder("Chọn…")
+                .disabled(disabled)
                 .w_full()
                 .into_any_element(),
         };

@@ -1,6 +1,6 @@
 use super::Shell;
 use super::widgets::{caption, scene_body, scene_header, section};
-use crate::domain::SECTORS;
+use crate::domain::{DEFAULT_DOCUMENT_BOOK_ID, SECTORS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
@@ -15,6 +15,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, PathPromptOptions, SharedString, Window, div};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+pub(super) const DOCUMENT_BOOKS_TAB: usize = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -203,7 +205,7 @@ impl Shell {
                 ),
             )
             .into_any_element(),
-            _ => section(
+            2 => section(
                 "Lĩnh vực xử phạt",
                 v_flex()
                     .gap_2()
@@ -222,6 +224,7 @@ impl Shell {
                     .child(v_flex().gap_1().children(sectors)),
             )
             .into_any_element(),
+            _ => self.render_document_books(cx),
         };
         v_flex()
             .gap_2()
@@ -235,11 +238,14 @@ impl Shell {
                     .underline()
                     .selected_index(self.settings_tab)
                     .children(
-                        ["Lưu trữ", "Giao diện", "Lĩnh vực xử phạt"]
+                        ["Lưu trữ", "Giao diện", "Lĩnh vực xử phạt", "Sổ văn bản"]
                             .map(|label| Tab::new().label(label)),
                     )
                     .on_click(cx.listener(|shell, tab: &usize, window, cx| {
                         shell.settings_tab = *tab;
+                        if *tab == DOCUMENT_BOOKS_TAB {
+                            shell.reload_document_books(cx);
+                        }
                         shell.scroll_to_top(window, cx);
                     })),
             )
@@ -395,7 +401,13 @@ impl Shell {
     ) {
         let result = crate::store::LocalStore::open(&path).and_then(|mut store| {
             let mut ledger = store.load()?;
-            if ledger.subjects.is_empty() && ledger.cases.is_empty() {
+            if ledger.subjects.is_empty()
+                && ledger.cases.is_empty()
+                && store
+                    .document_books()?
+                    .iter()
+                    .all(|book| book.id == DEFAULT_DOCUMENT_BOOK_ID)
+            {
                 if let Some(current) = self
                     .local_store
                     .as_ref()

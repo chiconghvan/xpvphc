@@ -1,0 +1,2 @@
+// GPUI loads the Windows application icon from resource ID 1.
+1 ICON "assets/legal-case.ico"

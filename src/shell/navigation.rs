@@ -92,6 +92,8 @@ impl CaseTab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Child {
     Record,
+    NumberDocument,
+    EditNumberedDocument,
     Case(Id, CaseTab),
     EditCase(Id),
     AddSubject,
@@ -103,6 +105,8 @@ impl Child {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Record => "Ghi sổ vụ việc",
+            Self::NumberDocument => "Cấp số mới",
+            Self::EditNumberedDocument => "Sửa thông tin cấp số",
             Self::Case(_, _) => "Chi tiết vụ việc",
             Self::EditCase(_) => "Sửa vụ việc",
             Self::AddSubject => "Thêm đối tượng",
