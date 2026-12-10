@@ -562,8 +562,9 @@ impl Shell {
     pub(super) fn render_record(
         &self,
         columns: usize,
+        compact: bool,
         cx: &Context<Self>,
-    ) -> (AnyElement, AnyElement) {
+    ) -> (AnyElement, Vec<Button>) {
         let draft = self
             .record
             .as_ref()
@@ -599,56 +600,51 @@ impl Shell {
                 body.child(error)
             })
             .child(content);
-        let footer = super::widgets::form_footer(cx)
-            .child(
-                Button::new("record-cancel")
-                    .mr_auto()
+        let mut actions = Vec::new();
+        if draft.step > 0 {
+            actions.push(
+                Button::new("record-previous")
                     .outline()
-                    .label("Hủy")
-                    .disabled(draft.busy)
-                    .on_click(
-                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
-                    ),
-            )
-            .when(draft.step > 0, |footer| {
-                footer.child(
-                    Button::new("record-previous")
-                        .outline()
-                        .label("Bước trước")
-                        .icon(IconName::ArrowLeft)
-                        .disabled(draft.busy)
-                        .on_click(cx.listener(|shell, _, window, cx| {
-                            if let Some(draft) = &mut shell.record {
-                                draft.step = draft.step.saturating_sub(1);
-                                draft.errors.clear();
-                            }
-                            shell.scroll_to_top(window, cx);
-                        })),
-                )
-            })
-            .child(
-                Button::new("record-next")
-                    .primary()
-                    .loading(draft.busy)
-                    .icon(if draft.step == 2 {
-                        IconName::Check
-                    } else {
-                        IconName::ArrowRight
+                    .icon(IconName::ArrowLeft)
+                    .when(compact, |button| {
+                        button
+                            .accessibility_label("Bước trước")
+                            .tooltip("Bước trước")
                     })
-                    .label(
-                        if draft.step == 2
-                            && matches!(self.navigation.child(), Some(Child::EditCase(_)))
-                        {
-                            "Lưu thay đổi"
-                        } else if draft.step == 2 {
-                            "Ghi sổ vụ việc"
-                        } else {
-                            "Tiếp tục"
-                        },
-                    )
-                    .on_click(cx.listener(|shell, _, window, cx| shell.advance_record(window, cx))),
+                    .when(!compact, |button| button.label("Bước trước"))
+                    .disabled(draft.busy)
+                    .on_click(cx.listener(|shell, _, window, cx| {
+                        if let Some(draft) = &mut shell.record {
+                            draft.step = draft.step.saturating_sub(1);
+                            draft.errors.clear();
+                        }
+                        shell.scroll_to_top(window, cx);
+                    })),
             );
-        (body.into_any_element(), footer.into_any_element())
+        }
+        actions.push(
+            Button::new("record-next")
+                .primary()
+                .loading(draft.busy)
+                .icon(if draft.step == 2 {
+                    IconName::Check
+                } else {
+                    IconName::ArrowRight
+                })
+                .label(
+                    if draft.step == 2
+                        && matches!(self.navigation.child(), Some(Child::EditCase(_)))
+                    {
+                        "Lưu thay đổi"
+                    } else if draft.step == 2 {
+                        "Ghi sổ vụ việc"
+                    } else {
+                        "Tiếp tục"
+                    },
+                )
+                .on_click(cx.listener(|shell, _, window, cx| shell.advance_record(window, cx))),
+        );
+        (body.into_any_element(), actions)
     }
 
     fn record_select(&self, draft: &RecordDraft, columns: usize, cx: &Context<Self>) -> AnyElement {

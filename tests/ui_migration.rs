@@ -224,7 +224,12 @@ fn empty_record_prompts_for_a_subject_before_advancing(cx: &mut TestAppContext) 
         assert!(window.find("form-errors").visible());
         window.click("record-new-subject", cx);
         assert_eq!(shell.read(cx).active_child(), Some(Child::AddSubject));
-        window.click("cancel-subject", cx);
+        assert!(window.try_find("cancel-subject").is_none());
+        assert_eq!(
+            window.find("save-subject").bounds().center().y,
+            window.find("back").bounds().center().y,
+        );
+        window.click("back", cx);
         assert_eq!(shell.read(cx).active_child(), Some(Child::Record));
     })
     .unwrap();
@@ -259,6 +264,10 @@ fn duplicate_cccd_marks_the_person_identity_field_invalid(cx: &mut TestAppContex
         window.render_frame(cx);
         assert!(window.find("person-id-validation").visible());
         assert!(window.find("form-errors").visible());
+        window.click("back", cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("keep-editing", cx);
+        assert!(window.find("person-id-validation").visible());
     })
     .unwrap();
 }
@@ -440,7 +449,7 @@ fn docked_preview_keeps_its_width_and_keyboard_commands(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn resizing_overlays_preview_and_keeps_editor_footer_visible(cx: &mut TestAppContext) {
+fn resizing_overlays_preview_and_keeps_editor_header_visible(cx: &mut TestAppContext) {
     let (handle, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 1440.0);
     let visual = VisualTestContext::from_window(handle.into(), cx);
     visual.simulate_resize(size(px(640.0), px(420.0)));
@@ -460,7 +469,7 @@ fn resizing_overlays_preview_and_keeps_editor_footer_visible(cx: &mut TestAppCon
         window.click("record-case", cx);
         assert_eq!(shell.read(cx).active_child(), Some(Child::Record));
         assert!(window.find("record-next").bounds().bottom() <= px(420.0));
-        window.click("record-cancel", cx);
+        window.click("back", cx);
         window.click("show-case-preview", cx);
     })
     .unwrap();
@@ -539,6 +548,15 @@ fn record_primary_action_stays_visible_at_supported_window_sizes(cx: &mut TestAp
             assert!(button.visible(), "primary action at {width}×{height}");
             assert!(button.bounds().right() <= px(width));
             assert!(button.bounds().bottom() <= px(height));
+            assert_eq!(
+                button.bounds().center().y,
+                window.find("back").bounds().center().y
+            );
+            assert_eq!(
+                button.bounds().center().y,
+                window.find("record-previous").bounds().center().y
+            );
+            assert!(window.try_find("record-cancel").is_none());
         })
         .unwrap();
     }
@@ -660,25 +678,40 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert_eq!(documents[0].summary, "Thông báo kiểm tra");
         assert_eq!(shell.read(cx).active_child(), None);
 
+        let preview = window.find("numbered-document-preview").bounds();
+        assert!(preview.origin.x >= window.find("table").bounds().right());
+        assert!(window.try_find("numbered-document-actions").is_none());
+
         window.click("numbered-document-search", cx);
         window.input("s002", cx);
         window.click_at("table", point(px(100.0), px(55.0)), cx);
+        window.press("escape", cx);
+        assert!(window.try_find("numbered-document-preview").is_none());
+        window.press("space", cx);
+        window
+            .within("numbered-document-preview")
+            .click("open-numbered-case", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(documents[0].case_id, CaseTab::Overview))
+        );
+        window.press("escape", cx);
+        window.click("hide-numbered-document-preview", cx);
         window.press("enter", cx);
         assert_eq!(
             shell.read(cx).active_child(),
             Some(Child::Case(documents[0].case_id, CaseTab::Overview))
         );
         window.press("escape", cx);
-        window.click("numbered-document-actions", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        window.click("show-numbered-document-preview", cx);
+        window.click("preview-save-numbered-document", cx);
+        window.click("preview-edit-numbered-document", cx);
         assert_eq!(
             shell.read(cx).active_child(),
             Some(Child::EditNumberedDocument)
         );
         window.render_frame(cx);
         assert!(window.find_by_label("Mở tệp van-ban.pdf").visible());
-        window.click(format!("save-numbered-file-{}", documents[0].id), cx);
         window.click("summary", cx);
         window.press("cmd-a", cx);
         window.input("Thông báo đã cập nhật", cx);
@@ -698,9 +731,7 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     let document = store.numbered_documents().unwrap().remove(0);
     let stored_file = directory.path().join(&document.relative_path);
     cx.update_window(handle.into(), |_, window, cx| {
-        window.click("numbered-document-actions", cx);
-        window.press("down", cx);
-        window.press("enter", cx);
+        window.click("preview-edit-numbered-document", cx);
         window.click(format!("delete-numbered-file-{}", document.id), cx);
         assert!(window.has_active_dialog(cx));
         window.click("cancel-delete-file", cx);
@@ -779,13 +810,34 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     visual.simulate_resize(size(px(320.0), px(240.0)));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
+        let preview = window.find("numbered-document-preview").bounds();
+        assert!(preview.origin.x < window.find("table").bounds().right());
+        assert!(preview.right() <= px(320.0));
+        window.click("hide-numbered-document-preview", cx);
+        assert!(window.try_find("numbered-document-preview").is_none());
+        window.click("show-numbered-document-preview", cx);
+        assert_eq!(window.find("numbered-document-preview").bounds(), preview);
         window.click("new-numbered-document", cx);
         let submit = window.find("issue-numbered-document").bounds();
-        let cancel = window.find("cancel-numbered-document").bounds();
         assert!(submit.bottom() <= px(240.0) && submit.right() <= px(320.0));
-        assert!(cancel.bottom() <= px(240.0) && cancel.right() <= px(320.0));
+        assert_eq!(submit.center().y, window.find("back").bounds().center().y);
+        assert!(window.try_find("cancel-numbered-document").is_none());
         window.press("escape", cx);
         assert_eq!(shell.read(cx).active_child(), None);
+    })
+    .unwrap();
+
+    visual.simulate_resize(size(px(1440.0), px(900.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("preview-delete-numbered-document", cx);
+        assert!(window.has_active_dialog(cx));
+        window.click("cancel-delete-numbered-document", cx);
+        assert_eq!(store.numbered_documents().unwrap().len(), 2);
+        window.click("preview-delete-numbered-document", cx);
+        window.click("confirm-delete-numbered-document", cx);
+        assert_eq!(store.numbered_documents().unwrap()[0].id, reattached.id);
+        assert!(window.try_find("numbered-document-preview").is_none());
     })
     .unwrap();
 }

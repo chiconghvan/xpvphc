@@ -1,16 +1,16 @@
 use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec, Fields, Kind};
-use super::navigation::{CaseTab, Child};
+use super::navigation::{CaseTab, Child, Page};
 use super::table::{Header, LedgerTable, Row};
-use super::widgets::{caption, form_footer, placeholder, scene_header};
+use super::widgets::{caption, details, placeholder, scene_header};
 use super::{
     CasePickerOption, Shell, SubjectPickerOption, case_picker_options, subject_picker_options,
 };
-use crate::OpenSelectedRecord;
 use crate::domain::{DocumentBook, FieldError, Id, NumberedDocument, lookup_key};
+use crate::{HideLookupPreview, OpenSelectedRecord, ShowLookupPreview};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, IndexPath, WindowExt,
+    ActiveTheme, Disableable, IndexPath, Sizable, WindowExt,
     alert::Alert,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
@@ -18,16 +18,17 @@ use gpui_kit::component::{
     form::{Field, Form},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
+    resizable::ResizableState,
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, ExternalPaths, FocusHandle, Focusable,
-    InputEvent as PlatformInputEvent, SharedString, Subscription, TestSupportExt, Window, div,
+    AnyElement, Context, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight,
+    InputEvent as PlatformInputEvent, Pixels, SharedString, Subscription, TestSupportExt, Window,
+    div, rems,
 };
 use std::path::{Path, PathBuf};
 
@@ -60,6 +61,8 @@ pub(super) struct NumberedDocuments {
     pub(super) book_error: Option<SharedString>,
     error: Option<SharedString>,
     create_focus: FocusHandle,
+    preview_open: bool,
+    panes: Entity<ResizableState>,
 }
 
 impl NumberedDocuments {
@@ -77,6 +80,8 @@ impl NumberedDocuments {
             book_error: None,
             error: None,
             create_focus: cx.focus_handle().tab_stop(true),
+            preview_open: false,
+            panes: cx.new(|_| ResizableState::default()),
         }
     }
 
@@ -198,15 +203,19 @@ impl Shell {
             &self.numbered_documents.table,
             window,
             |shell, table, event: &TableEvent, window, cx| {
-                if let TableEvent::DoubleClickedRow(ix) = event
-                    && let Some(id) = table
-                        .read(cx)
-                        .delegate()
-                        .rows
-                        .get(*ix)
-                        .map(|row| row.target)
-                {
-                    shell.open_numbered_case(id, window, cx);
+                match event {
+                    // TableState also emits SelectRow when restoring selection after a search.
+                    TableEvent::SelectRow(_)
+                        if table.read(cx).focus_handle(cx).is_focused(window) =>
+                    {
+                        shell.numbered_documents.preview_open = true;
+                    }
+                    TableEvent::DoubleClickedRow(ix) => {
+                        if let Some(row) = table.read(cx).delegate().rows.get(*ix) {
+                            shell.open_numbered_case(row.target, window, cx);
+                        }
+                    }
+                    _ => return,
                 }
                 cx.notify();
             },
@@ -268,7 +277,7 @@ impl Shell {
     }
 
     pub(super) fn refresh_numbered_rows(&mut self, selected: Option<Id>, cx: &mut Context<Self>) {
-        let list = &self.numbered_documents;
+        let list = &mut self.numbered_documents;
         let query = lookup_key(list.search.read(cx).value().as_ref());
         let rows: Vec<_> = list
             .documents
@@ -307,6 +316,9 @@ impl Shell {
             })
             .collect();
         let selected = rows.iter().position(|row| Some(row.target) == selected);
+        if selected.is_none() {
+            list.preview_open = false;
+        }
         list.table.update(cx, |table, cx| {
             table.delegate_mut().rows = rows;
             table.refresh(cx);
@@ -334,9 +346,26 @@ impl Shell {
         }
     }
 
-    pub(super) fn render_numbered_documents(&self, cx: &Context<Self>) -> AnyElement {
+    fn set_numbered_preview(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let list = &mut self.numbered_documents;
+        let selected = list.selected(cx).is_some();
+        list.preview_open = open && selected;
+        if selected {
+            list.table.read(cx).focus_handle(cx).focus(window, cx);
+        } else {
+            list.search.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_numbered_documents(
+        &self,
+        width: Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let list = &self.numbered_documents;
         let selected = list.selected(cx).and_then(|id| self.numbered_document(id));
+        let open = list.preview_open && selected.is_some();
         let count = list.table.read(cx).delegate().rows.len();
         let error = list.error.as_ref().or(list.book_error.as_ref());
         v_flex()
@@ -344,6 +373,13 @@ impl Shell {
             .min_h_0()
             .min_w_0()
             .gap_2()
+            .when(open && error.is_none(), |view| {
+                view.key_context("LookupPreviewOpen").on_action(cx.listener(
+                    |shell, _: &HideLookupPreview, window, cx| {
+                        shell.set_numbered_preview(false, window, cx)
+                    },
+                ))
+            })
             .child(
                 scene_header("Cấp số văn bản", cx).child(
                     Button::new("new-numbered-document")
@@ -385,18 +421,11 @@ impl Shell {
                 )
                 .into_any_element()
             } else {
-                v_flex()
+                let results = v_flex()
                     .gap_2()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(
-                        Input::new(&list.search)
-                            .id("numbered-document-search")
-                            .aria_label("Tìm văn bản")
-                            .w_full(),
-                    )
-                    .child(self.numbered_document_commands(selected, cx))
                     .child(
                         div()
                             .flex_1()
@@ -408,6 +437,9 @@ impl Shell {
                                     shell.open_numbered_case(id, window, cx);
                                 }
                             }))
+                            .on_action(cx.listener(|shell, _: &ShowLookupPreview, window, cx| {
+                                shell.set_numbered_preview(true, window, cx);
+                            }))
                             .child(if count == 0 {
                                 placeholder("Không có kết quả", "Thay đổi từ khóa để tìm lại.")
                                     .into_any_element()
@@ -417,79 +449,163 @@ impl Shell {
                                     .into_any_element()
                             }),
                     )
-                    .child(caption(format!("{count} văn bản"), cx))
+                    .child(caption(format!("{count} văn bản"), cx));
+                let preview = selected
+                    .filter(|_| open)
+                    .map(|document| self.numbered_document_preview(document, cx))
+                    .unwrap_or_else(|| div().into_any_element());
+
+                v_flex()
+                    .gap_2()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Input::new(&list.search)
+                                    .id("numbered-document-search")
+                                    .aria_label("Tìm văn bản")
+                                    .flex_1()
+                                    .min_w_0(),
+                            )
+                            .when(!open && selected.is_some(), |toolbar| {
+                                toolbar.child(
+                                    Button::new("show-numbered-document-preview")
+                                        .small()
+                                        .outline()
+                                        .label("Xem nhanh")
+                                        .on_click(cx.listener(|shell, _, window, cx| {
+                                            shell.set_numbered_preview(true, window, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(Self::preview_workspace(
+                        Page::NumberedDocuments,
+                        width,
+                        results,
+                        open,
+                        &list.panes,
+                        preview,
+                        cx,
+                    ))
                     .into_any_element()
             })
             .into_any_element()
     }
 
-    fn numbered_document_commands(
+    fn numbered_document_preview(
         &self,
-        selected: Option<&NumberedDocument>,
+        document: &NumberedDocument,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let id = selected.map(|document| document.id);
-        let has_file = selected.is_some_and(|document| !document.relative_path.is_empty());
-        let owner = cx.weak_entity();
-        h_flex()
-            .flex_wrap()
-            .gap_2()
+    ) -> AnyElement {
+        let id = document.id;
+        let case = self.ledger.case(document.case_id);
+        let book = self
+            .numbered_documents
+            .books
+            .iter()
+            .find(|book| book.id == document.book_id);
+        let body = v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(display_number(document)),
+                    )
+                    .child(
+                        Button::new("preview-edit-numbered-document")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Pencil)
+                            .accessibility_label("Sửa thông tin cấp số")
+                            .tooltip("Sửa thông tin cấp số")
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell
+                                    .numbered_documents
+                                    .table
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                                shell.start_numbering(Some(id), window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("preview-save-numbered-document")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Download)
+                            .accessibility_label("Lưu tệp")
+                            .tooltip("Lưu tệp…")
+                            .disabled(document.relative_path.is_empty())
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.export_numbered_document(id, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("preview-delete-numbered-document")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .accessibility_label("Xóa số văn bản")
+                            .tooltip("Xóa số văn bản…")
+                            .on_click(cx.listener(move |shell, _, window, cx| {
+                                shell.confirm_delete_numbered_document(id, window, cx)
+                            })),
+                    ),
+            )
             .child(
                 Button::new("open-numbered-case")
+                    .small()
+                    .self_start()
                     .label("Mở vụ việc")
-                    .disabled(
-                        selected
-                            .is_none_or(|document| self.ledger.case(document.case_id).is_none()),
-                    )
+                    .track_focus(&self.preview_focus)
+                    .disabled(case.is_none())
                     .on_click(cx.listener(move |shell, _, window, cx| {
-                        if let Some(id) = id {
-                            shell.open_numbered_case(id, window, cx);
-                        }
+                        shell.preview_focus.focus(window, cx);
+                        shell.open_numbered_case(id, window, cx);
                     })),
             )
             .child(
-                Button::new("numbered-document-actions")
-                    .outline()
-                    .label("Thao tác")
-                    .icon(IconName::ChevronDown)
-                    .disabled(id.is_none())
-                    .dropdown_menu(move |menu, _, _| {
-                        let Some(id) = id else { return menu };
-                        let edit_owner = owner.clone();
-                        let export_owner = owner.clone();
-                        let delete_owner = owner.clone();
-                        menu.item(PopupMenuItem::new("Sửa thông tin").on_click(
-                            move |_, window, cx| {
-                                let _ = edit_owner.update(cx, |shell, cx| {
-                                    shell
-                                        .numbered_documents
-                                        .table
-                                        .read(cx)
-                                        .focus_handle(cx)
-                                        .focus(window, cx);
-                                    shell.start_numbering(Some(id), window, cx);
-                                });
-                            },
-                        ))
-                        .item(PopupMenuItem::new("Lưu tệp…").disabled(!has_file).on_click(
-                            move |_, window, cx| {
-                                let _ = export_owner.update(cx, |shell, cx| {
-                                    shell.export_numbered_document(id, window, cx)
-                                });
-                            },
-                        ))
-                        .separator()
-                        .item(
-                            PopupMenuItem::new("Xóa số…").danger().on_click(
-                                move |_, window, cx| {
-                                    let _ = delete_owner.update(cx, |shell, cx| {
-                                        shell.confirm_delete_numbered_document(id, window, cx)
-                                    });
-                                },
-                            ),
-                        )
-                    }),
-            )
+                details([
+                    (
+                        "Sổ văn bản",
+                        book.map_or_else(|| "Không tìm thấy sổ".into(), document_book_label),
+                    ),
+                    (
+                        "Ngày ban hành",
+                        document.issue_date.format("%d/%m/%Y").to_string(),
+                    ),
+                    ("Trích yếu", document.summary.clone()),
+                    (
+                        "Vụ việc",
+                        case.map_or_else(
+                            || "Không tìm thấy vụ việc".into(),
+                            |case| format!("{} — {}", case.code, case.display_name()),
+                        ),
+                    ),
+                    ("Tệp văn bản", document.file_name.clone()),
+                    ("Ghi chú", document.notes.clone()),
+                ])
+                .label_width(rems(8.0)),
+            );
+        Self::lookup_preview(
+            "numbered-document-preview",
+            Button::new("hide-numbered-document-preview").on_click(
+                cx.listener(|shell, _, window, cx| shell.set_numbered_preview(false, window, cx)),
+            ),
+            body.into_any_element(),
+            cx,
+        )
+        .into_any_element()
     }
 
     fn start_numbering(&mut self, id: Option<Id>, window: &mut Window, cx: &mut Context<Self>) {
@@ -637,7 +753,7 @@ impl Shell {
         &self,
         columns: usize,
         cx: &Context<Self>,
-    ) -> (AnyElement, AnyElement) {
+    ) -> (AnyElement, Button) {
         let draft = self.numbering.as_ref().expect("numbering form has a draft");
         let editing = draft.editing.is_some();
         let case = if let Some(document) = &draft.editing {
@@ -769,32 +885,19 @@ impl Shell {
                 draft.busy,
             ))
             .child(self.numbering_attachment(draft, cx));
-        let footer = form_footer(cx)
-            .child(
-                Button::new("cancel-numbered-document")
-                    .mr_auto()
-                    .outline()
-                    .label("Hủy")
-                    .disabled(draft.busy)
-                    .on_click(
-                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("issue-numbered-document")
-                    .primary()
-                    .label(if editing {
-                        "Lưu thay đổi"
-                    } else {
-                        "Cấp số"
-                    })
-                    .disabled(draft.choosing_file)
-                    .loading(draft.busy)
-                    .on_click(cx.listener(|shell, _, window, cx| {
-                        shell.issue_numbered_document(window, cx)
-                    })),
+        let submit = Button::new("issue-numbered-document")
+            .primary()
+            .label(if editing {
+                "Lưu thay đổi"
+            } else {
+                "Cấp số"
+            })
+            .disabled(draft.choosing_file)
+            .loading(draft.busy)
+            .on_click(
+                cx.listener(|shell, _, window, cx| shell.issue_numbered_document(window, cx)),
             );
-        (body.into_any_element(), footer.into_any_element())
+        (body.into_any_element(), submit)
     }
 
     fn numbering_attachment(&self, draft: &NumberingDraft, cx: &Context<Self>) -> impl IntoElement {
@@ -1154,6 +1257,8 @@ impl Shell {
                             });
                             shell.refresh_numbered_rows(Some(id), cx);
                         }
+                        shell.numbered_documents.preview_open =
+                            shell.numbered_documents.selected(cx).is_some();
                         window.push_notification(
                             Notification::success(if is_editing {
                                 "Đã cập nhật thông tin văn bản.".into()
@@ -1186,6 +1291,7 @@ impl Shell {
                     self.refresh_lookups(cx);
                 }
                 self.reload_numbered_documents(None, cx);
+                self.set_numbered_preview(false, window, cx);
                 window.push_notification(
                     Notification::success("Đã xóa lần cấp số và tệp liên quan."),
                     cx,

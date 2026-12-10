@@ -6,7 +6,7 @@ use super::widgets::{details, placeholder, section, small_table, text_cell};
 use crate::domain::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Sizable, WindowExt,
+    ActiveTheme, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     collapsible::Collapsible,
@@ -283,7 +283,7 @@ impl Shell {
         &self,
         columns: usize,
         cx: &Context<Self>,
-    ) -> (AnyElement, AnyElement) {
+    ) -> (AnyElement, Button) {
         let draft = self.subject_draft.as_ref().expect("subject form exists");
         let groups = RadioGroup::horizontal("subject-kind")
             .selected_index(Some(usize::from(draft.kind == SubjectKind::Organization)))
@@ -381,36 +381,19 @@ impl Shell {
                 body.child(error)
             })
             .child(content);
-        let footer = super::widgets::form_footer(cx)
-            .child(
-                Button::new("cancel-subject")
-                    .mr_auto()
-                    .outline()
-                    .label("Hủy")
-                    .disabled(draft.busy)
-                    .on_click(
-                        cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
-                    ),
+        let submit = Button::new("save-subject")
+            .primary()
+            .label(
+                if matches!(self.navigation.child(), Some(Child::EditSubject(_))) {
+                    "Lưu thay đổi"
+                } else {
+                    "Thêm đối tượng"
+                },
             )
-            .child(
-                Button::new("save-subject")
-                    .primary()
-                    .label(
-                        if self
-                            .navigation
-                            .child()
-                            .is_some_and(|child| matches!(child, Child::EditSubject(_)))
-                        {
-                            "Lưu thay đổi"
-                        } else {
-                            "Thêm đối tượng"
-                        },
-                    )
-                    .loading(draft.busy)
-                    .icon(IconName::Check)
-                    .on_click(cx.listener(|shell, _, window, cx| shell.save_subject(window, cx))),
-            );
-        (body.into_any_element(), footer.into_any_element())
+            .loading(draft.busy)
+            .icon(IconName::Check)
+            .on_click(cx.listener(|shell, _, window, cx| shell.save_subject(window, cx)));
+        (body.into_any_element(), submit)
     }
 
     pub(super) fn render_subject(

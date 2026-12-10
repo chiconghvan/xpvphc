@@ -68,19 +68,6 @@ pub(super) fn form_errors(errors: &[crate::domain::FieldError]) -> Option<AnyEle
     })
 }
 
-pub(super) fn form_footer(cx: &App) -> Div {
-    h_flex()
-        .w_full()
-        .flex_none()
-        .flex_wrap()
-        .justify_start()
-        .gap_2()
-        .py_2()
-        .border_t_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().muted)
-}
-
 #[track_caller]
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Label {
     Label::new(text)

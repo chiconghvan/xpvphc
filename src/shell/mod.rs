@@ -1390,12 +1390,37 @@ impl Shell {
             }
         };
 
-        v_flex()
-            .id(if trash {
+        Self::lookup_preview(
+            if trash {
                 "trash-preview"
             } else {
                 "case-preview"
+            },
+            Button::new(if trash {
+                "hide-trash-preview"
+            } else {
+                "hide-case-preview"
             })
+            .on_click(cx.listener(move |shell, _, window, cx| {
+                if trash {
+                    shell.set_trash_preview(false, window, cx);
+                } else {
+                    shell.hide_case_preview(window, cx);
+                }
+            })),
+            body,
+            cx,
+        )
+    }
+
+    fn lookup_preview(
+        id: &'static str,
+        hide: Button,
+        body: AnyElement,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        v_flex()
+            .id(id)
             .test_support()
             .size_full()
             .min_h_0()
@@ -1416,25 +1441,11 @@ impl Shell {
                             .child("Xem nhanh"),
                     )
                     .child(
-                        Button::new(if trash {
-                            "hide-trash-preview"
-                        } else {
-                            "hide-case-preview"
-                        })
-                        .small()
-                        .ghost()
-                        .icon(IconName::ChevronRight)
-                        .accessibility_label("Ẩn xem nhanh")
-                        .tooltip("Ẩn xem nhanh (Esc)")
-                        .on_click(cx.listener(
-                            move |shell, _, window, cx| {
-                                if trash {
-                                    shell.set_trash_preview(false, window, cx);
-                                } else {
-                                    shell.hide_case_preview(window, cx);
-                                }
-                            },
-                        )),
+                        hide.small()
+                            .ghost()
+                            .icon(IconName::ChevronRight)
+                            .accessibility_label("Ẩn xem nhanh")
+                            .tooltip("Ẩn xem nhanh (Esc)"),
                     ),
             )
             .child(
@@ -1472,6 +1483,18 @@ impl Shell {
             ),
             _ => return list.into_any_element(),
         };
+        Self::preview_workspace(page, width, list, open, panes, preview, cx)
+    }
+
+    fn preview_workspace(
+        page: Page,
+        width: Pixels,
+        list: impl IntoElement,
+        open: bool,
+        panes: &Entity<ResizableState>,
+        preview: AnyElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let rem = cx.theme().font_size;
         let table_min = rem * LIST_MIN_REM;
         let preview_max = preview_max_width(width, rem);
@@ -1575,7 +1598,7 @@ impl Shell {
             return self.render_settings(cx);
         }
         if page == Page::NumberedDocuments {
-            return self.render_numbered_documents(cx);
+            return self.render_numbered_documents(width, cx);
         }
         let header = scene_header(page.label(), cx)
             .when(page == Page::Cases, |header| {
@@ -1637,24 +1660,24 @@ impl Shell {
         } else {
             2
         };
-        let (body, footer) = match child {
-            Child::Record | Child::EditCase(_) => {
-                let (body, footer) = self.render_record(columns, cx);
-                (body, Some(footer))
-            }
+        let compact = width < cx.theme().font_size * 26.0;
+        let (body, actions) = match child {
+            Child::Record | Child::EditCase(_) => self.render_record(columns, compact, cx),
             Child::AddSubject | Child::EditSubject(_) => {
-                let (body, footer) = self.render_add_subject(columns, cx);
-                (body, Some(footer))
+                let (body, submit) = self.render_add_subject(columns, cx);
+                (body, vec![submit])
             }
             Child::NumberDocument | Child::EditNumberedDocument => {
-                let (body, footer) = self.render_numbering_form(columns, cx);
-                (body, Some(footer))
+                let (body, submit) = self.render_numbering_form(columns, cx);
+                (body, vec![submit])
             }
-            Child::Subject(id) => (self.render_subject(id, width, cx), None),
-            Child::Case(id, tab) => (self.render_case_detail(id, tab, width, cx), None),
+            Child::Subject(id) => (self.render_subject(id, width, cx), Vec::new()),
+            Child::Case(id, tab) => (self.render_case_detail(id, tab, width, cx), Vec::new()),
         };
+        let is_form = !actions.is_empty();
         let busy = self.form_busy();
         let header = widgets::scene_bar(cx)
+            .when(is_form, |header| header.flex_nowrap())
             .child(
                 Button::new("back")
                     .ghost()
@@ -1667,21 +1690,29 @@ impl Shell {
                         cx.listener(|shell, _, window, cx| shell.request_leave(None, window, cx)),
                     ),
             )
-            .child(widgets::scene_title(match child {
-                Child::Case(id, _) => self
-                    .ledger
-                    .case(id)
-                    .map_or(child.label().to_owned(), |case| {
-                        case.display_name().to_owned()
-                    }),
-                Child::Subject(id) => self
-                    .ledger
-                    .subject(id)
-                    .map_or(child.label().to_owned(), |subject| {
-                        subject.name().to_owned()
-                    }),
-                _ => child.label().to_owned(),
-            }))
+            .child(
+                widgets::scene_title(match child {
+                    Child::Case(id, _) => self
+                        .ledger
+                        .case(id)
+                        .map_or(child.label().to_owned(), |case| {
+                            case.display_name().to_owned()
+                        }),
+                    Child::Subject(id) => self
+                        .ledger
+                        .subject(id)
+                        .map_or(child.label().to_owned(), |subject| {
+                            subject.name().to_owned()
+                        }),
+                    _ => child.label().to_owned(),
+                })
+                .when(is_form, |title| title.flex_basis(rems(0.0))),
+            )
+            .children(
+                actions
+                    .into_iter()
+                    .map(|button| button.flex_none().when(compact, |button| button.small())),
+            )
             .when_some(
                 match child {
                     Child::Case(id, _) => self.case_commands(id, cx),
@@ -1721,7 +1752,6 @@ impl Shell {
                 |view, tab| view.child(self.case_tabs(tab, cx)),
             )
             .child(widgets::scene_body(&self.scroll, body))
-            .when_some(footer, |view, footer| view.child(footer))
     }
 }
 
