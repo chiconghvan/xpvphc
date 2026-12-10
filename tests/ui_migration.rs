@@ -452,6 +452,7 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
             store.document_books().unwrap()[0].name,
             "Sổ văn bản kiểm tra"
         );
+        assert_eq!(store.document_books().unwrap()[0].code, "S002");
 
         let item = window
             .within("sidebar")
@@ -485,7 +486,7 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
         assert_eq!(shell.read(cx).active_child(), None);
 
         window.click("numbered-document-search", cx);
-        window.input("so van ban kiem tra", cx);
+        window.input("s002", cx);
         window.click_at("table", point(px(100.0), px(55.0)), cx);
         window.press("enter", cx);
         assert_eq!(

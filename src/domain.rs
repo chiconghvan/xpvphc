@@ -340,6 +340,7 @@ pub struct Case {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentBook {
     pub id: Id,
+    pub code: String,
     pub name: String,
 }
 

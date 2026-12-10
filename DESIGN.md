@@ -27,8 +27,8 @@ Bản HTML cũ là [tư liệu lịch sử](docs/mockup/README.md).
 
 ## Cấp số văn bản và tài liệu
 
-- Cấp số văn bản dùng cùng thanh tiêu đề, ô tìm kiếm, DataTable và số lượng kết quả như các màn tra cứu. Tìm theo số văn bản, tên sổ, trích yếu, mã hoặc tên vụ việc. Chọn dòng để mở vụ việc hoặc dùng menu Thao tác để sửa, lưu bản sao tệp và xóa số. Enter và nhấp đúp mở vụ việc liên quan.
-- Tạo sổ văn bản trong Cài đặt. SQLite lưu ID và tên sổ. Biểu mẫu cấp mới chọn sổ tạo gần nhất và gợi ý số còn trống đầu tiên trong sổ, bắt đầu từ 1. Danh sách hiển thị tên sổ cạnh số văn bản. Văn bản đã cấp trước khi có tính năng này thuộc Sổ văn bản mặc định và giữ nguyên số, số phụ và đường dẫn tệp.
+- Cấp số văn bản dùng cùng thanh tiêu đề, ô tìm kiếm, DataTable và số lượng kết quả như các màn tra cứu. Tìm theo số văn bản, mã hoặc tên sổ, trích yếu, mã hoặc tên vụ việc. Chọn dòng để mở vụ việc hoặc dùng menu Thao tác để sửa, lưu bản sao tệp và xóa số. Enter và nhấp đúp mở vụ việc liên quan.
+- Tạo sổ văn bản trong Cài đặt. App tự gán mã từ `S001` đến `S999` theo thứ tự tạo, còn ID nội bộ giữ liên kết với văn bản đã cấp. Cài đặt, ô chọn sổ và danh sách cấp số hiển thị theo mẫu «S001 · Sổ văn bản mặc định». Biểu mẫu cấp mới chọn sổ tạo gần nhất và gợi ý số còn trống đầu tiên trong sổ, bắt đầu từ 1. Văn bản đã cấp trước khi có sổ thuộc Sổ văn bản mặc định và giữ nguyên số, số phụ và đường dẫn tệp.
 - «Cấp số mới» và «Sửa thông tin cấp số» mở biểu mẫu riêng. Trường nhập dùng Form/Field và lịch chọn ngày của Kit. Thân biểu mẫu cuộn độc lập, dùng một cột dưới 37 rem và thanh nút Hủy/Lưu cố định. Khi cấp mới có thể chọn vụ việc theo mã, tên hoặc đối tượng, hoặc tạo nhanh vụ việc kèm đối tượng liên quan.
 - Tệp có thể kéo thả hoặc chọn qua hộp thoại hệ điều hành. Biểu mẫu hiển thị tên tệp, giới hạn dung lượng và lỗi ngay tại vùng đính kèm. Khi sửa, biểu mẫu hiển thị vụ việc và tệp hiện tại. Xóa số yêu cầu xác nhận vì thao tác giải phóng số và xóa tệp liên quan.
 - Tệp lưu dưới thư mục dữ liệu cạnh SQLite, tách theo mã vụ việc hoặc mã đối tượng. Tên vụ việc có thể chỉnh sửa trong hồ sơ. Thùng rác giữ hồ sơ để khôi phục.

@@ -33,6 +33,8 @@ pub enum StoreError {
     InvalidDocumentBookName,
     #[error("Tên sổ văn bản này đã được sử dụng.")]
     DuplicateDocumentBookName,
+    #[error("Kho dữ liệu đã đạt giới hạn 999 sổ văn bản.")]
+    DocumentBookLimit,
     #[error("Sổ văn bản không còn trong kho dữ liệu.")]
     DocumentBookNotFound,
     #[error("Số văn bản này đã được sử dụng trong sổ.")]
@@ -42,6 +44,8 @@ pub enum StoreError {
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
+
+const DOCUMENT_BOOK_LIMIT: i64 = 999;
 
 /// One local SQLite database for the single-user desktop app.
 #[derive(Debug, Clone)]
@@ -423,14 +427,19 @@ impl LocalStore {
     pub fn document_books(&self) -> Result<Vec<DocumentBook>> {
         let db = open(&self.path)?;
         let mut statement =
-            db.prepare("SELECT id, name FROM document_books ORDER BY created_order DESC")?;
+            db.prepare("SELECT id, code, name FROM document_books ORDER BY created_order DESC")?;
         let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         rows.map(|row| {
-            let (id, name) = row?;
+            let (id, code, name) = row?;
             Ok(DocumentBook {
                 id: id.parse().map_err(|_| StoreError::DocumentBookNotFound)?,
+                code,
                 name,
             })
         })
@@ -443,15 +452,29 @@ impl LocalStore {
             return Err(StoreError::InvalidDocumentBookName);
         }
         let id = Id::new_v4();
-        let inserted = open(&self.path)?.execute(
-            "INSERT INTO document_books(id, name) VALUES (?1, ?2) ON CONFLICT(name) DO NOTHING",
-            params![id.to_string(), name],
+        let mut db = open(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let last_order: i64 = tx.query_row(
+            "SELECT coalesce(max(created_order), 0) FROM document_books",
+            [],
+            |row| row.get(0),
         )?;
-        if inserted == 0 {
-            return Err(StoreError::DuplicateDocumentBookName);
+        if last_order >= DOCUMENT_BOOK_LIMIT {
+            return Err(StoreError::DocumentBookLimit);
         }
+        let code = tx
+            .query_row(
+                "INSERT INTO document_books(id, name) VALUES (?1, ?2)
+                 ON CONFLICT(name) DO NOTHING RETURNING code",
+                params![id.to_string(), name],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::DuplicateDocumentBookName)?;
+        tx.commit()?;
         Ok(DocumentBook {
             id,
+            code,
             name: name.to_owned(),
         })
     }
@@ -917,6 +940,18 @@ fn migrate_document_books(db: &mut Connection) -> Result<()> {
         "INSERT OR IGNORE INTO document_books(id, name) VALUES (?1, ?2)",
         params![DEFAULT_DOCUMENT_BOOK_ID.to_string(), "Sổ văn bản mặc định"],
     )?;
+    let has_code: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('document_books') WHERE name = 'code')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_code {
+        tx.execute_batch(&format!(
+            "ALTER TABLE document_books ADD COLUMN code TEXT
+             GENERATED ALWAYS AS (printf('S%03d', created_order)) VIRTUAL NOT NULL
+             CHECK(created_order BETWEEN 1 AND {DOCUMENT_BOOK_LIMIT});"
+        ))?;
+    }
     let has_book_id = {
         let mut columns = tx.prepare("PRAGMA table_info(numbered_documents)")?;
         let names = columns.query_map([], |row| row.get::<_, String>(1))?;
@@ -1222,6 +1257,7 @@ mod tests {
         let saved = store.save_numbered_document(document, &source).unwrap();
         let book = store.create_document_book(" Sổ 2027 ").unwrap();
         assert_eq!(store.document_books().unwrap()[0], book);
+        assert_eq!(book.code, "S002");
         assert_eq!(book.name, "Sổ 2027");
         assert!(matches!(
             store.create_document_book("Sổ 2027"),
@@ -1319,6 +1355,7 @@ mod tests {
             let books = reopened.document_books().unwrap();
             assert_eq!(books.len(), 1);
             assert_eq!(books[0].id, DEFAULT_DOCUMENT_BOOK_ID);
+            assert_eq!(books[0].code, "S001");
             let documents = reopened.numbered_documents().unwrap();
             assert_eq!(documents[0].id, id);
             assert_eq!(documents[0].book_id, books[0].id);
@@ -1327,6 +1364,59 @@ mod tests {
             assert_eq!(documents[0].relative_path, path);
             assert_eq!(reopened.next_document_number(books[0].id).unwrap(), 2);
         }
+    }
+
+    #[test]
+    fn adds_short_codes_to_existing_books_in_creation_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let existing = store.create_document_book("Sổ hiện hành").unwrap();
+        open(store.path())
+            .unwrap()
+            .execute("ALTER TABLE document_books DROP COLUMN code", [])
+            .unwrap();
+
+        let reopened = LocalStore::open_file(store.path()).unwrap();
+        let books = reopened.document_books().unwrap();
+        assert_eq!(books[0], existing);
+        assert_eq!(books[0].code, "S002");
+        assert_eq!(books[1].code, "S001");
+        let new_book = reopened.create_document_book("Sổ tiếp theo").unwrap();
+        assert_eq!(new_book.code, "S003");
+        assert_eq!(reopened.next_document_number(new_book.id).unwrap(), 1);
+
+        open(reopened.path())
+            .unwrap()
+            .execute(
+                "UPDATE document_books SET name = 'Tên mới' WHERE id = ?1",
+                [existing.id.to_string()],
+            )
+            .unwrap();
+        let books = LocalStore::open_file(reopened.path())
+            .unwrap()
+            .document_books()
+            .unwrap();
+        assert_eq!(books[1].id, existing.id);
+        assert_eq!(books[1].code, existing.code);
+        assert_eq!(books[1].name, "Tên mới");
+    }
+
+    #[test]
+    fn stops_creating_books_at_the_four_character_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        open(store.path())
+            .unwrap()
+            .execute(
+                "INSERT INTO document_books(created_order, id, name) VALUES (998, ?1, 'Sổ 998')",
+                [Id::new_v4().to_string()],
+            )
+            .unwrap();
+        assert_eq!(store.create_document_book("Sổ cuối").unwrap().code, "S999");
+        assert!(matches!(
+            store.create_document_book("Sổ vượt giới hạn"),
+            Err(StoreError::DocumentBookLimit)
+        ));
     }
 
     #[test]

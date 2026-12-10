@@ -67,7 +67,8 @@ impl NumberedDocuments {
                 TableState::new(LedgerTable::new(COLUMNS), window, cx).row_selectable(true)
             }),
             search: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Tìm số, tên sổ, trích yếu hoặc vụ việc")
+                InputState::new(window, cx)
+                    .placeholder("Tìm số văn bản, sổ, trích yếu hoặc vụ việc")
             }),
             documents: Vec::new(),
             books: Vec::new(),
@@ -91,12 +92,16 @@ impl SelectItem for DocumentBook {
     type Value = Id;
 
     fn title(&self) -> SharedString {
-        self.name.clone().into()
+        document_book_label(self).into()
     }
 
     fn value(&self) -> &Id {
         &self.id
     }
+}
+
+fn document_book_label(book: &DocumentBook) -> String {
+    format!("{} · {}", book.code, book.name)
 }
 
 type BookSelect = SearchableVec<DocumentBook>;
@@ -234,14 +239,15 @@ impl Shell {
                 let case_label = case
                     .map(|case| format!("{} — {}", case.code, case.display_name()))
                     .unwrap_or_else(|| "Không tìm thấy vụ việc".into());
-                let book_name = list
+                let book_label = list
                     .books
                     .iter()
                     .find(|book| book.id == document.book_id)
-                    .map_or("Không tìm thấy sổ", |book| book.name.as_str());
+                    .map(document_book_label)
+                    .unwrap_or_else(|| "Không tìm thấy sổ".into());
                 let number = display_number(document);
                 if !lookup_key(&format!(
-                    "{number} {book_name} {} {case_label}",
+                    "{number} {book_label} {} {case_label}",
                     document.summary
                 ))
                 .contains(&query)
@@ -253,7 +259,7 @@ impl Shell {
                     key: format!("numbered-document-{}", document.id).into(),
                     cells: vec![
                         number.into(),
-                        book_name.to_owned().into(),
+                        book_label.into(),
                         document.issue_date.format("%d/%m/%Y").to_string().into(),
                         document.summary.clone().into(),
                         case_label.into(),
@@ -626,12 +632,10 @@ impl Shell {
                 v_flex()
                     .id(book.id.to_string())
                     .w_full()
-                    .gap_1()
                     .py_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(div().child(book.name.clone()))
-                    .child(caption(book.id.to_string(), cx))
+                    .child(document_book_label(book))
             }))
             .into_any_element()
     }
@@ -649,7 +653,7 @@ impl Shell {
                 });
                 self.reload_document_books(cx);
                 window.push_notification(
-                    Notification::success(format!("Đã tạo sổ “{}”.", book.name)),
+                    Notification::success(format!("Đã tạo sổ {}.", document_book_label(&book))),
                     cx,
                 );
             }
@@ -769,10 +773,8 @@ impl Shell {
                                                 .iter()
                                                 .find(|book| book.id == *id)
                                         })
-                                        .map_or("Không tìm thấy sổ", |book| {
-                                            book.name.as_str()
-                                        })
-                                        .to_owned(),
+                                        .map(document_book_label)
+                                        .unwrap_or_else(|| "Không tìm thấy sổ".into()),
                                 )
                                 .into_any_element()
                         } else {
@@ -1121,12 +1123,12 @@ impl Shell {
         let ledger = self.ledger.clone();
         let file = draft.file.clone();
         let numbered = display_number(&document);
-        let book_name = self
+        let book_label = self
             .numbered_documents
             .books
             .iter()
             .find(|book| book.id == book_id)
-            .map(|book| book.name.clone())
+            .map(document_book_label)
             .unwrap_or_default();
         draft.busy = true;
         self.run_job(
@@ -1177,7 +1179,7 @@ impl Shell {
                             Notification::success(if is_editing {
                                 "Đã cập nhật thông tin văn bản.".into()
                             } else {
-                                format!("Đã cấp số {numbered} trong sổ “{book_name}”.")
+                                format!("Đã cấp số {numbered} trong sổ {book_label}.")
                             }),
                             cx,
                         );
@@ -1231,8 +1233,8 @@ impl Shell {
             .find(|book| book.id == document.book_id)
             .map(|book| {
                 format!(
-                    "Số sẽ được giải phóng trong sổ “{}” và tệp gắn với lần cấp số sẽ bị xóa.",
-                    book.name
+                    "Số sẽ được giải phóng trong sổ {} và tệp gắn với lần cấp số sẽ bị xóa.",
+                    document_book_label(book)
                 )
             })
             .unwrap_or_else(|| "Số sẽ được giải phóng và tệp gắn với lần cấp số sẽ bị xóa.".into());
