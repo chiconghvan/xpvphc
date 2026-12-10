@@ -1,4 +1,4 @@
-name: Release builds
+name: Release
 
 on:
   workflow_dispatch:
@@ -7,46 +7,53 @@ on:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            artifact: macos-app
-          - os: windows-2025
-            artifact: windows-exe
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
+  build-windows:
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
+
       - name: Set up the Rust toolchain from rust-toolchain.toml
         run: cargo --version
-      - name: Build macOS release
-        if: runner.os == 'macOS'
-        run: cargo build --locked --release
+
       - name: Build Windows x64 release
-        if: runner.os == 'Windows'
+        shell: bash
         run: |
-          rustup target add ${{ matrix.target }}
-          cargo build --locked --release --target ${{ matrix.target }} --bin so-xu-phat
-      - name: Package macOS app
-        if: runner.os == 'macOS'
-        run: scripts/package-macos.sh release
-      - name: Package Windows executable
-        if: runner.os == 'Windows'
-        shell: pwsh
+          rustup target add x86_64-pc-windows-msvc
+          cargo build --locked --release --target x86_64-pc-windows-msvc --bin so-xu-phat
+
+      - name: Package Windows executable as the sole release asset
+        shell: bash
         run: |
-          New-Item -ItemType Directory -Force dist/windows | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/so-xu-phat.exe dist/windows/so-xu-phat.exe
-      - name: Archive macOS app
-        if: runner.os == 'macOS'
-        run: ditto -c -k --sequesterRsrc --keepParent 'dist/Sổ xử phạt.app' dist/so-xu-phat-macos.zip
-      - uses: actions/upload-artifact@v4
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          fi
+          ASSET="so-xu-phat-${VERSION}-windows-x64.exe"
+          mkdir -p dist
+          cp "target/x86_64-pc-windows-msvc/release/so-xu-phat.exe" "dist/${ASSET}"
+          echo "ASSET=dist/${ASSET}" >> "$GITHUB_ENV"
+          ls -lh "${ASSET}" 2>/dev/null || ls -lh "dist/${ASSET}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ runner.os == 'macOS' && 'dist/so-xu-phat-macos.zip' || 'dist/windows/so-xu-phat.exe' }}
+          name: windows-exe
+          path: ${{ env.ASSET }}
           if-no-files-found: error
+
+      - name: Attach .exe to the GitHub Release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" --title "$TAG" --generate-notes
+          fi
