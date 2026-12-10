@@ -2,12 +2,26 @@
 /target/
 /dist/
 
-# Spec Kit-generated documentation and project scaffolding
+# Local demo data and reference material
+/demo-data/
+/docs/
 /specs/
+
+# Local tooling and editor settings
 /.specify/
-/.agents/skills/speckit-*/
+/.agents/
+/.codex/
+/.idea/
+/.vscode/
+
+# Local environment overrides
+.env
+.env.*
+!.env.example
 
 # Local databases and SQLite sidecar files
+*.db
+*.db-*
 *.sqlite
 *.sqlite-*
 *.sqlite3
@@ -15,5 +29,5 @@
 
 # Operating system files
 .DS_Store
-**/.DS_Store
-/demo-data/
+Thumbs.db
+Desktop.ini

@@ -24,7 +24,7 @@ Sổ xử phạt dùng GPUI Kit 0.13.0 và theme sáng/tối mặc định. Cử
 - Lưu trữ có hai Input chỉ đọc để xem và sao chép đường dẫn. Dòng tệp SQLite đang dùng có nút icon FileText bên phải để mở tệp có sẵn. Dòng thư mục lưu trữ của ứng dụng có nút icon FolderOpen bên phải để chọn thư mục. Mỗi nút có tooltip và tên truy cập. Cả hai thao tác dùng hộp chọn của hệ điều hành và kiểm tra kho dữ liệu trước khi chuyển.
 - Root quản lý Dialog, Sheet và Notification. Sheet thêm tài liệu đặt nút «Lưu» cùng hàng với tiêu đề. Nút đóng và Escape đóng sheet. Dialog đặt các nút tác vụ ở cuối hộp thoại. Mỗi thao tác lưu thể hiện trạng thái đang xử lý. Mã nghiệp vụ là khóa tra cứu và liên kết hồ sơ, bên cạnh định danh nội bộ của dữ liệu.
 
-Bản HTML cũ là [tư liệu lịch sử](docs/mockup/README.md).
+Bản HTML cũ được lưu cục bộ tại `docs/mockup/README.md` để tham khảo lịch sử.
 
 ## Cấp số văn bản và tài liệu
 
