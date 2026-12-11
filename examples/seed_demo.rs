@@ -370,25 +370,25 @@ fn sanctioned(
         id: Id::from_u128(2000 + code),
         number: format!("BB-2026-{:04}", code),
         maker: "An Hòa".into(),
-        date: end.map_or(start, date),
+        date: Some(end.map_or(start, date)),
         location: "Trụ sở đơn vị".into(),
         violation_location: subject.address().into(),
     });
     let outcome = Outcome::Sanctioned(Decision {
         id: Id::from_u128(3000 + code),
         number: number.into(),
-        date: date(issued),
+        date: Some(date(issued)),
         issuer: demo_unit().into(),
         signer: "Nguyễn Minh Sơn".into(),
         signer_title: "Người có thẩm quyền".into(),
         legal_document: "Văn bản lưu cùng quyết định mẫu".into(),
         provision: "Điều khoản ghi trên quyết định mẫu".into(),
         main: Sanction {
-            kind: if fine > 0 {
+            kind: Some(if fine > 0 {
                 SanctionKind::Fine
             } else {
                 SanctionKind::Warning
-            },
+            }),
             fine: (fine > 0).then_some(fine),
         },
         measures,
@@ -401,7 +401,7 @@ fn sanctioned(
         trashed: false,
         parties: vec![SubjectSnapshot::from(subject)],
         period: Period {
-            start,
+            start: Some(start),
             end: end.map(date),
         },
         location: subject.address().into(),
@@ -423,13 +423,17 @@ fn unsanctioned(code: u128, subject: &Subject, behavior: &str, sector: &str, day
         name: String::new(),
         trashed: false,
         parties: vec![SubjectSnapshot::from(subject)],
-        period: Period { start, end: None },
+        period: Period {
+            start: Some(start),
+            end: None,
+        },
         location: subject.address().into(),
         unit: demo_unit().into(),
         sector: sector.into(),
         behavior: behavior.into(),
         minutes: None,
         outcome: Outcome::Other {
+            kind: CaseOutcomeKind::NoDecision,
             basis: "Chưa đủ căn cứ ra quyết định xử phạt.".into(),
             reference: format!("KL-2026-{:04}", code),
         },

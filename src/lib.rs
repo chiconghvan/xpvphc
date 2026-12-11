@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod demo;
 pub mod domain;
+pub mod excel_import;
 pub mod shell;
 pub mod store;
 
@@ -18,7 +19,8 @@ gpui_kit::actions!(
         Quit,
         OpenSelectedRecord,
         ShowLookupPreview,
-        HideLookupPreview
+        HideLookupPreview,
+        CancelExcelCellEdit
     ]
 );
 
@@ -27,11 +29,13 @@ pub fn init(cx: &mut App) {
     shell::theme::apply(ThemeMode::Light, cx);
     cx.bind_keys([
         KeyBinding::new("escape", GoBack, Some("LedgerShell")),
+        KeyBinding::new("escape", CancelExcelCellEdit, Some("ExcelCellEditor")),
         KeyBinding::new(
             "enter",
             OpenSelectedRecord,
             Some("LedgerLookup > DataTable"),
         ),
+        KeyBinding::new("enter", OpenSelectedRecord, Some("ExcelImport > DataTable")),
         KeyBinding::new("space", ShowLookupPreview, Some("LedgerLookup > DataTable")),
         KeyBinding::new(
             "escape",

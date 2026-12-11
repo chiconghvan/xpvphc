@@ -409,6 +409,7 @@ impl Fields {
             Control::Select(state) => Select::new(state)
                 .id(spec.key)
                 .accessibility_label(label)
+                .cleanable(!spec.required)
                 .placeholder(spec.placeholder.unwrap_or("Chọn…"))
                 .disabled(disabled)
                 .w_full()

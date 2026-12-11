@@ -6,6 +6,8 @@ use uuid::Uuid;
 
 pub type Id = Uuid;
 
+pub const GENDERS: &[&str] = &["Nam", "Nữ", "Khác"];
+
 pub const SECTORS: &[&str] = &[
     "An ninh, trật tự",
     "Giao thông",
@@ -126,13 +128,15 @@ impl Subject {
     pub fn displayed_id(&self) -> String {
         match &self.profile {
             SubjectProfile::Individual(person) => person.identity_number.clone(),
-            SubjectProfile::Organization(org) => {
-                if org.enterprise_number.is_empty() {
-                    org.identifier.clone()
-                } else {
-                    org.enterprise_number.clone()
-                }
-            }
+            SubjectProfile::Organization(org) => [
+                &org.enterprise_number,
+                &org.identifier,
+                &org.registration_no,
+            ]
+            .into_iter()
+            .find(|value| !value.trim().is_empty())
+            .cloned()
+            .unwrap_or_default(),
         }
     }
 }
@@ -164,15 +168,17 @@ impl From<&Subject> for SubjectSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Period {
-    pub start: NaiveDate,
+    pub start: Option<NaiveDate>,
     pub end: Option<NaiveDate>,
 }
 
 impl Period {
     pub fn display(&self) -> String {
-        match self.end {
-            Some(end) => format!("{} – {}", format_date(self.start), format_date(end)),
-            None => format_date(self.start),
+        match (self.start, self.end) {
+            (Some(start), Some(end)) => format!("{} – {}", format_date(start), format_date(end)),
+            (Some(start), None) => format_date(start),
+            (None, Some(end)) => format!("Đến {}", format_date(end)),
+            (None, None) => String::new(),
         }
     }
 }
@@ -198,23 +204,23 @@ impl SanctionKind {
         Self::LicenseSuspension,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Warning => "Cảnh cáo",
-            Self::Suspension => "Đình chỉ hoạt động có thời hạn",
-            Self::Fine => "Phạt tiền",
-            Self::Confiscation => "Tịch thu tang vật, phương tiện VPHC",
-            Self::Expulsion => "Trục xuất",
-            Self::LicenseSuspension => {
-                "Tước quyền sử dụng giấy phép, chứng chỉ hành nghề có thời hạn"
-            }
-        }
+    pub const fn label(self) -> &'static str {
+        SANCTION_LABELS[self as usize]
     }
 }
 
+pub const SANCTION_LABELS: &[&str] = &[
+    "Cảnh cáo",
+    "Đình chỉ hoạt động có thời hạn",
+    "Phạt tiền",
+    "Tịch thu tang vật, phương tiện VPHC",
+    "Trục xuất",
+    "Tước quyền sử dụng giấy phép, chứng chỉ hành nghề có thời hạn",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sanction {
-    pub kind: SanctionKind,
+    pub kind: Option<SanctionKind>,
     pub fine: Option<i64>,
 }
 
@@ -228,14 +234,12 @@ pub enum MeasureGroup {
 impl MeasureGroup {
     pub const ALL: [Self; 3] = [Self::Supplementary, Self::Remedy, Self::Preventive];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Supplementary => "Bổ sung",
-            Self::Remedy => "Khắc phục hậu quả",
-            Self::Preventive => "Ngăn chặn",
-        }
+    pub const fn label(self) -> &'static str {
+        MEASURE_GROUP_LABELS[self as usize]
     }
 }
+
+pub const MEASURE_GROUP_LABELS: &[&str] = &["Bổ sung", "Khắc phục hậu quả", "Ngăn chặn"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Measure {
@@ -252,7 +256,7 @@ pub struct Minutes {
     pub id: Id,
     pub number: String,
     pub maker: String,
-    pub date: NaiveDate,
+    pub date: Option<NaiveDate>,
     pub location: String,
     pub violation_location: String,
 }
@@ -261,7 +265,7 @@ pub struct Minutes {
 pub struct Decision {
     pub id: Id,
     pub number: String,
-    pub date: NaiveDate,
+    pub date: Option<NaiveDate>,
     pub issuer: String,
     pub signer: String,
     pub signer_title: String,
@@ -283,17 +287,57 @@ impl Decision {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CaseOutcomeKind {
+    Sanctioned,
+    #[default]
+    NoDecision,
+    Reminder,
+    CriminalReferral,
+    Pending,
+}
+
+impl CaseOutcomeKind {
+    pub const ALL: [Self; 5] = [
+        Self::Sanctioned,
+        Self::NoDecision,
+        Self::Reminder,
+        Self::CriminalReferral,
+        Self::Pending,
+    ];
+    pub const LABELS: &[&str] = &[
+        "Xử phạt",
+        "Không ra quyết định xử phạt",
+        "Áp dụng nhắc nhở",
+        "Chuyển truy cứu trách nhiệm hình sự",
+        "Chưa ghi nhận",
+    ];
+
+    pub const fn label(self) -> &'static str {
+        Self::LABELS[self as usize]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
     Sanctioned(Decision),
-    Other { basis: String, reference: String },
+    Other {
+        #[serde(default)]
+        kind: CaseOutcomeKind,
+        basis: String,
+        reference: String,
+    },
 }
 
 impl Outcome {
     pub fn label(&self) -> &str {
         match self {
             Self::Sanctioned(_) => "Đã ra QĐ xử phạt",
-            Self::Other { .. } => "Không ra QĐ xử phạt",
+            Self::Other {
+                kind: CaseOutcomeKind::NoDecision,
+                ..
+            } => "Không ra QĐ xử phạt",
+            Self::Other { kind, .. } => kind.label(),
         }
     }
 }
@@ -563,69 +607,53 @@ impl Validation {
     }
 }
 
+pub const ORGANIZATION_ID_REQUIREMENT: &str = "Cần nhập ít nhất một trong ba trường (Mã số doanh nghiệp, Mã định danh tổ chức hoặc Số GCN đăng ký kinh doanh).";
+
 pub fn validate_subject(subject: &Subject) -> Result<(), Vec<FieldError>> {
     let mut check = Validation::default();
     check.text("subject-code", &subject.code);
     match &subject.profile {
-        SubjectProfile::Individual(person) => validate_person(&mut check, person, false, true),
+        SubjectProfile::Individual(person) => {
+            check.text("person-name", &person.name);
+            check.require(
+                "person-birth",
+                person.birth_date.is_some(),
+                "Cần chọn ngày sinh.",
+            );
+            check_identity(&mut check, "person-id", &person.identity_number);
+        }
         SubjectProfile::Organization(org) => {
             check.text("organization-name", &org.name);
-            validate_person(&mut check, &org.representative, true, true);
-            if let Some(delegate) = &org.delegate {
-                validate_person(&mut check, delegate, false, false);
+            check.require(
+                "enterprise-no",
+                [
+                    &org.enterprise_number,
+                    &org.identifier,
+                    &org.registration_no,
+                ]
+                .iter()
+                .any(|value| !value.trim().is_empty()),
+                ORGANIZATION_ID_REQUIREMENT,
+            );
+            if !org.representative.identity_number.is_empty() {
+                check_identity(&mut check, "rep-id", &org.representative.identity_number);
+            }
+            if let Some(delegate) = &org.delegate
+                && !delegate.identity_number.is_empty()
+            {
+                check_identity(&mut check, "delegate-id", &delegate.identity_number);
             }
         }
     }
     check.finish(())
 }
 
-fn validate_person(check: &mut Validation, person: &Person, representative: bool, required: bool) {
-    let keys = match (representative, required) {
-        (true, _) => [
-            "rep-name",
-            "rep-birth",
-            "rep-gender",
-            "rep-permanent",
-            "rep-residential",
-            "rep-id",
-        ],
-        (false, true) => [
-            "person-name",
-            "person-birth",
-            "person-gender",
-            "person-permanent",
-            "person-residential",
-            "person-id",
-        ],
-        _ => [
-            "delegate-name",
-            "delegate-birth",
-            "delegate-gender",
-            "delegate-permanent",
-            "delegate-residential",
-            "delegate-id",
-        ],
-    };
-    check.text(keys[0], &person.name);
-    if required {
-        check.require(keys[1], person.birth_date.is_some(), "Cần chọn ngày sinh.");
-        check.text(keys[2], &person.gender);
-        check.text(keys[3], &person.permanent_address);
-    }
-    if representative {
-        check.text(keys[4], &person.residential_address);
-    }
-    if required || !person.identity_number.is_empty() {
-        check.require(
-            keys[5],
-            person.identity_number.len() == 12
-                && person
-                    .identity_number
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit()),
-            "Số CCCD phải có đúng 12 chữ số.",
-        );
-    }
+fn check_identity(check: &mut Validation, field: &'static str, value: &str) {
+    check.require(
+        field,
+        value.len() == 12 && value.bytes().all(|byte| byte.is_ascii_digit()),
+        "Số CCCD phải có đúng 12 chữ số.",
+    );
 }
 
 pub fn validate_case(case: &Case, ledger: &Ledger) -> Result<(), Vec<FieldError>> {
@@ -635,66 +663,43 @@ pub fn validate_case(case: &Case, ledger: &Ledger) -> Result<(), Vec<FieldError>
     let mut party_ids = HashSet::new();
     check.require(
         "subject",
-        !case.parties.is_empty()
-            && case.parties.iter().all(|party| {
-                party_ids.insert(party.id)
-                    && ledger
-                        .subject_by_code(&party.subject_code)
-                        .is_some_and(|subject| subject.id == party.id)
-            }),
+        case.parties.iter().all(|party| {
+            party_ids.insert(party.id)
+                && ledger
+                    .subject_by_code(&party.subject_code)
+                    .is_some_and(|subject| subject.id == party.id)
+        }),
         "Chọn đối tượng có hồ sơ trong sổ.",
     );
     check.require(
         "violation-end",
-        case.period.end.is_none_or(|end| end >= case.period.start),
+        case.period
+            .start
+            .zip(case.period.end)
+            .is_none_or(|(start, end)| end >= start),
         "Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.",
     );
-    check.text("violation-location", &case.location);
-    check.text("unit", &case.unit);
-    if let Some(minutes) = &case.minutes {
-        check.text("minutes-number", &minutes.number);
-        check.text("minutes-maker", &minutes.maker);
-        check.text("minutes-location", &minutes.location);
-        check.text("minutes-violation-location", &minutes.violation_location);
-    }
-    match &case.outcome {
-        Outcome::Sanctioned(decision) => {
-            check.text("decision-number", &decision.number);
-            check.text("decision-issuer", &decision.issuer);
-            check.text("decision-signer", &decision.signer);
-            check.text("decision-title", &decision.signer_title);
-            check.text("behavior", &case.behavior);
-            check.text("legal-document", &decision.legal_document);
-            check.text("legal-provision", &decision.provision);
+    if let Outcome::Sanctioned(decision) = &case.outcome {
+        check.require(
+            "fine",
+            valid_fine(decision.main.kind, decision.main.fine),
+            "Mức phạt phải là số nguyên dương bằng đồng và dùng cho hình thức Phạt tiền.",
+        );
+        for measure in &decision.measures {
             check.require(
-                "fine",
-                valid_fine(decision.main.kind, decision.main.fine),
-                "Nhập mức phạt dương bằng đồng.",
+                "extra-fine",
+                valid_fine(measure.sanction_kind, measure.fine),
+                "Mức phạt bổ sung phải là số nguyên dương bằng đồng và dùng cho hình thức Phạt tiền.",
             );
-            for measure in &decision.measures {
-                check.text("measures", &measure.name);
-                if measure.group == MeasureGroup::Preventive {
-                    check.text("prevention-reason", &measure.reason);
-                }
-                if let Some(kind) = measure.sanction_kind {
-                    check.require(
-                        "extra-fine",
-                        valid_fine(kind, measure.fine),
-                        "Nhập mức phạt bổ sung dương bằng đồng.",
-                    );
-                }
-            }
         }
-        Outcome::Other { basis, .. } => check.text("outcome-basis", basis),
     }
     check.finish(())
 }
 
-fn valid_fine(kind: SanctionKind, fine: Option<i64>) -> bool {
-    match kind {
-        SanctionKind::Fine => fine.is_some_and(|amount| (1..=999_999_999_999).contains(&amount)),
-        _ => fine.is_none(),
-    }
+fn valid_fine(kind: Option<SanctionKind>, fine: Option<i64>) -> bool {
+    fine.is_none_or(|amount| {
+        kind == Some(SanctionKind::Fine) && (1..=999_999_999_999).contains(&amount)
+    })
 }
 
 pub fn format_date(date: NaiveDate) -> String {

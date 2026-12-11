@@ -11,6 +11,7 @@ icon_assets!(
         LockKeyhole,
         Pencil,
         Trash,
+        Upload,
         Users
     ]
 );
@@ -51,7 +52,7 @@ mod tests {
 
     #[test]
     fn sidebar_toggle_icons_are_embedded() {
-        for name in ["menu", "panel-left-close"] {
+        for name in ["menu", "panel-left-close", "upload"] {
             assert!(
                 LedgerAssets
                     .load(&format!("icons/{name}.svg"))

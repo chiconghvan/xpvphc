@@ -8,16 +8,18 @@ pub enum Page {
     Subjects,
     Measures,
     NumberedDocuments,
+    Import,
     Trash,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Cases,
         Self::Subjects,
         Self::Measures,
         Self::NumberedDocuments,
+        Self::Import,
         Self::Trash,
     ];
 
@@ -27,6 +29,7 @@ impl Page {
             Self::Subjects => IconName::Users,
             Self::Measures => IconName::Gavel,
             Self::NumberedDocuments => IconName::FileText,
+            Self::Import => IconName::Upload,
             Self::Trash => IconName::Trash,
             Self::Settings => IconName::Settings,
         }
@@ -38,6 +41,7 @@ impl Page {
             Self::Subjects => "nav-subjects",
             Self::Measures => "nav-measures",
             Self::NumberedDocuments => "nav-numbered-documents",
+            Self::Import => "nav-import",
             Self::Trash => "nav-trash",
             Self::Settings => "nav-settings",
         }
@@ -49,6 +53,7 @@ impl Page {
             Self::Subjects => "Đối tượng",
             Self::Measures => "Biện pháp áp dụng",
             Self::NumberedDocuments => "Cấp số văn bản",
+            Self::Import => "Nhập Excel",
             Self::Trash => "Thùng rác",
             Self::Settings => "Cài đặt",
         }

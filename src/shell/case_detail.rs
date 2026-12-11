@@ -137,7 +137,10 @@ impl Shell {
                         "Biên bản vi phạm hành chính",
                         details([
                             ("Số biên bản", minutes.number.clone()),
-                            ("Ngày lập", format_date(minutes.date)),
+                            (
+                                "Ngày lập",
+                                minutes.date.map_or_else(String::new, format_date),
+                            ),
                         ])
                         .columns(columns),
                     )
@@ -174,7 +177,10 @@ impl Shell {
                                 .child(
                                     details([
                                         ("Số quyết định", decision.number.clone()),
-                                        ("Ngày ban hành", format_date(decision.date)),
+                                        (
+                                            "Ngày ban hành",
+                                            decision.date.map_or_else(String::new, format_date),
+                                        ),
                                         ("Cơ quan ban hành", decision.issuer.clone()),
                                         (
                                             "Tiền phạt",
@@ -192,7 +198,14 @@ impl Shell {
                                 .child(details([
                                     ("Văn bản", decision.legal_document.clone()),
                                     ("Điều, khoản, điểm", decision.provision.clone()),
-                                    ("Hình thức chính", decision.main.kind.label().into()),
+                                    (
+                                        "Hình thức chính",
+                                        decision
+                                            .main
+                                            .kind
+                                            .map_or("", crate::domain::SanctionKind::label)
+                                            .into(),
+                                    ),
                                 ]))
                                 .when(!case.behavior.is_empty(), |body| {
                                     body.child(section("Hành vi vi phạm", case.behavior.clone()))
@@ -213,10 +226,14 @@ impl Shell {
                         })
                         .into_any_element()
                 }
-                Outcome::Other { basis, reference } => section(
+                Outcome::Other {
+                    kind,
+                    basis,
+                    reference,
+                } => section(
                     "Kết quả xử lý",
                     details([
-                        ("Kết quả", "Không ra quyết định xử phạt".into()),
+                        ("Kết quả", kind.label().into()),
                         ("Căn cứ", basis.clone()),
                         ("Văn bản liên quan", reference.clone()),
                     ]),

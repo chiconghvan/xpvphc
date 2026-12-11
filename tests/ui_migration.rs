@@ -213,7 +213,7 @@ fn sidebar_and_settings_remain_available_below_the_old_minimum(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn empty_record_prompts_for_a_subject_before_advancing(cx: &mut TestAppContext) {
+fn record_needs_only_a_case_name_with_an_empty_subject_list(cx: &mut TestAppContext) {
     let (window, shell) = open_shell(cx, Ledger::default(), 1024.0);
 
     cx.update_window(window.into(), |_, window, cx| {
@@ -221,17 +221,19 @@ fn empty_record_prompts_for_a_subject_before_advancing(cx: &mut TestAppContext) 
         assert_eq!(shell.read(cx).selected_case(), None);
         window.click("record-case", cx);
         assert_eq!(shell.read(cx).active_child(), Some(Child::Record));
+        assert!(window.find("record-new-subject").visible());
+        window.click("record-next", cx);
+        assert!(window.try_find("form-errors").is_none());
         window.click("record-next", cx);
         assert!(window.find("form-errors").visible());
-        window.click("record-new-subject", cx);
-        assert_eq!(shell.read(cx).active_child(), Some(Child::AddSubject));
-        assert!(window.try_find("cancel-subject").is_none());
-        assert_eq!(
-            window.find("save-subject").bounds().center().y,
-            window.find("back").bounds().center().y,
-        );
-        window.click("back", cx);
-        assert_eq!(shell.read(cx).active_child(), Some(Child::Record));
+        window.click("case-name", cx);
+        window.input("Vụ việc chỉ có tên", cx);
+        window.click("record-next", cx);
+        window.click("record-next", cx);
+        assert!(matches!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(_, CaseTab::Overview))
+        ));
     })
     .unwrap();
 }
@@ -1077,6 +1079,236 @@ fn trash_preview_opens_read_only_and_can_restore_or_purge(cx: &mut TestAppContex
         window.render_frame(cx);
         assert!(window.try_find("trash-preview").is_none());
         assert!(window.try_find(format!("purge-case-{purged}")).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn excel_import_renders_review_and_writes_only_after_confirmation(cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent};
+    use rust_xlsxwriter::Workbook;
+    use so_xu_phat::shell::settings::AppSettings;
+    use so_xu_phat::store::LocalStore;
+
+    fn drop_workbook(
+        window: &mut gpui_kit::Window,
+        file: &std::path::Path,
+        cx: &mut gpui_kit::App,
+    ) {
+        let position = window.find("excel-drop").bounds().center();
+        for event in [
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(std::iter::once(file.to_owned()).collect()),
+            },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+            FileDropEvent::Ended,
+        ] {
+            window.dispatch_event(event.to_platform_input(), cx);
+            window.render_frame(cx);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ca-nhan.xlsx");
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet().set_name("Cá nhân").unwrap();
+    for (col, label) in [
+        "Họ và tên *",
+        "Ngày sinh *",
+        "Giới tính",
+        "Số CCCD *",
+        "Ngày cấp CCCD",
+        "Nơi cấp CCCD",
+        "Địa chỉ thường trú",
+        "Địa chỉ cư trú",
+        "Số điện thoại",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sheet.write_string(0, col as u16, label).unwrap();
+    }
+    for (col, value) in ["Người Kiểm Thử", "30/04/1990", "Nam", "001090000099"]
+        .into_iter()
+        .enumerate()
+    {
+        sheet.write_string(1, col as u16, value).unwrap();
+    }
+    sheet.write_string(1, 6, "Địa chỉ kiểm thử").unwrap();
+    workbook.save(&path).unwrap();
+
+    let invalid_path = dir.path().join("khong-hop-le.xlsx");
+    let sheet = workbook.worksheet_from_index(0).unwrap();
+    sheet.write_string(1, 3, "123").unwrap();
+    workbook.save(&invalid_path).unwrap();
+
+    let store = LocalStore::open(dir.path()).unwrap();
+    let settings = AppSettings {
+        storage_directory: dir.path().to_owned(),
+        active_database_file: Some(store.path().to_owned()),
+        ..AppSettings::default()
+    };
+    cx.update(so_xu_phat::init);
+    let handle = cx.open_window(size(px(1440.0), px(900.0)), |window, cx| {
+        let shell = so_xu_phat::build_view_with_store(
+            store.load().unwrap(),
+            store.clone(),
+            settings,
+            window,
+            cx,
+        );
+        Root::new(shell, window, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_accessibility_activation();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let item = window.within("sidebar").find_by_label("Nhập Excel");
+        window
+            .within(item.path()[item.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+        assert!(window.find_by_label("Tải mẫu Excel…").visible());
+        assert!(window.find_by_label("Chọn tệp Excel…").visible());
+        drop_workbook(window, &invalid_path, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_by_label("Dữ liệu rà soát").visible());
+        assert!(window.find_by_label("Xác nhận nhập").visible());
+        window.click("excel-confirm", cx);
+        assert!(store.load().unwrap().subjects.is_empty());
+        window.click("excel-back", cx);
+        drop_workbook(window, &path, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let table = window.find_by_label("Dữ liệu rà soát").bounds();
+        let cell = window.find_by_label("Người Kiểm Thử").bounds();
+        window.click_at("table", cell.center() - table.origin, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("excel-close-detail").visible());
+        assert!(
+            window.find("Cá nhân!A2").bounds().bottom() <= window.find("Cá nhân!B2").bounds().top()
+        );
+        let name = window.within("Cá nhân!A2").find("excel-field-value");
+        assert!(name.visible());
+        assert_eq!(name.value(), Some("Người Kiểm Thử"));
+        let heading = window.find("excel-row-title").bounds();
+        let first_field = window.find("Cá nhân!A2").bounds();
+        assert!((px(0.0)..=px(16.0)).contains(&(first_field.top() - heading.bottom())));
+        let pane = window.find("excel-row-preview").bounds();
+        let seam = point(pane.origin.x - px(1.0), pane.origin.y + px(60.0));
+        window.drag(seam, seam - point(px(72.0), px(0.0)), cx);
+        let wider = window.find("excel-row-preview").bounds();
+        assert!(wider.size.width > pane.size.width);
+        assert_eq!(wider.right(), pane.right());
+        let seam = point(wider.origin.x - px(1.0), wider.origin.y + px(60.0));
+        window.drag(seam, seam + point(px(32.0), px(0.0)), cx);
+        let adjusted = window.find("excel-row-preview").bounds();
+        assert!(adjusted.size.width < wider.size.width);
+        window.click("excel-close-detail", cx);
+        window.click("excel-details", cx);
+        assert_eq!(
+            window.find("excel-row-preview").bounds().size.width,
+            adjusted.size.width,
+        );
+        window.double_click("Cá nhân!A2", cx);
+        assert!(window.find("excel-apply-cell").visible());
+        window.input(" Sẽ hủy", cx);
+        window.press("escape", cx);
+        assert!(window.try_find("excel-apply-cell").is_none());
+        assert!(window.find("excel-close-detail").visible());
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        so_xu_phat::shell::theme::apply(gpui_kit::component::ThemeMode::Dark, cx);
+    });
+    visual.simulate_resize(size(px(320.0), px(240.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("excel-confirm").bounds().bottom() <= px(240.0));
+    })
+    .unwrap();
+    visual.simulate_resize(size(px(550.0), px(620.0)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_by_label("Dữ liệu rà soát").visible());
+        assert!(store.load().unwrap().subjects.is_empty());
+        let table = window.find_by_label("Dữ liệu rà soát").bounds();
+        let cell = window.find_by_label("Người Kiểm Thử").bounds();
+        window.click_at("table", cell.center() - table.origin, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("excel-details").visible());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("excel-row-preview").visible());
+        let pane = window.find("excel-row-preview").bounds();
+        let seam = point(pane.origin.x - px(1.0), pane.origin.y + px(60.0));
+        window.drag(seam, seam + point(px(40.0), px(0.0)), cx);
+        let narrower = window.find("excel-row-preview").bounds();
+        assert!(narrower.size.width < pane.size.width);
+        assert_eq!(narrower.right(), pane.right());
+        let seam = point(narrower.origin.x - px(1.0), narrower.origin.y + px(60.0));
+        window.drag(seam, seam - point(px(20.0), px(0.0)), cx);
+        let resized = window.find("excel-row-preview").bounds();
+        assert!(
+            resized.size.width > narrower.size.width,
+            "{pane:?} {narrower:?} {resized:?}"
+        );
+        window.double_click("Cá nhân!A2", cx);
+        assert!(window.find("excel-apply-cell").visible());
+        window.press("escape", cx);
+        assert!(window.try_find("excel-apply-cell").is_none());
+        assert!(window.find("excel-row-preview").visible());
+        window.double_click("Cá nhân!A2", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input("Người Đã Sửa", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("excel-apply-cell").is_none());
+        assert!(window.find_by_label("Người Đã Sửa").visible());
+        assert!(store.load().unwrap().subjects.is_empty());
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("excel-row-preview").is_none());
+        assert!(window.find_by_label("Xác nhận nhập 1 đối tượng").visible());
+        window.click("excel-confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find_by_label("Hồ sơ đã nhập").visible());
+        assert_eq!(store.load().unwrap().subjects.len(), 1);
+        assert_eq!(store.load().unwrap().subjects[0].code, "DT-000001");
+        assert_eq!(store.load().unwrap().subjects[0].name(), "Người Đã Sửa");
+        window.click("excel-open-ledger", cx);
+        assert!(window.find_by_label("Danh sách đối tượng").visible());
     })
     .unwrap();
 }

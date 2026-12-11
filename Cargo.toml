@@ -6,6 +6,8 @@ rust-version = "1.100"
 description = "Quản lý xử phạt vi phạm hành chính"
 
 [dependencies]
+calamine = { version = "=0.34.0", features = ["chrono"] }
+rust_xlsxwriter = "=0.96.0"
 gpui-kit = "=0.13.0"
 chrono = { version = "0.4", features = ["serde"] }
 directories = "6"

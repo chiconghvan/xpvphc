@@ -180,17 +180,30 @@ impl LocalStore {
 
     pub fn load(&self) -> Result<Ledger> {
         let db = open(&self.path)?;
-        let mut subjects = db.prepare("SELECT payload FROM subjects ORDER BY rowid DESC")?;
-        let subjects = subjects
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| serde_json::from_str(&row?).map_err(StoreError::Encoding))
-            .collect::<Result<Vec<Subject>>>()?;
-        let mut cases = db.prepare("SELECT payload FROM cases ORDER BY rowid DESC")?;
-        let cases = cases
-            .query_map([], |row| row.get::<_, String>(0))?
-            .map(|row| serde_json::from_str(&row?).map_err(StoreError::Encoding))
-            .collect::<Result<Vec<Case>>>()?;
-        Ok(Ledger { subjects, cases })
+        load_ledger(&db)
+    }
+
+    pub fn commit_excel_import(
+        &self,
+        input: &crate::excel_import::WorkbookInput,
+        approved: &crate::excel_import::Review,
+        sectors: &[String],
+    ) -> Result<crate::excel_import::ImportCommit> {
+        use crate::excel_import::{ImportCommit, ImportRecord, append_records, review};
+        let mut db = open(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ledger = load_ledger(&tx)?;
+        let current = review(input, &ledger, sectors);
+        if !current.same_records(approved) {
+            return Ok(ImportCommit::Changed(current));
+        }
+        let rows = append_records(current, &mut ledger, |record| match record {
+            ImportRecord::Subject(subject) => insert_subject(&tx, subject, false),
+            ImportRecord::Case(case) => insert_case(&tx, case, false),
+        })?;
+        let ledger = load_ledger(&tx)?;
+        tx.commit()?;
+        Ok(ImportCommit::Saved { ledger, rows })
     }
 
     pub fn subject_by_code(&self, code: &str) -> Result<Subject> {
@@ -213,14 +226,11 @@ impl LocalStore {
 
     pub fn save_subject(&self, subject: Subject) -> Result<Subject> {
         validate_subject(&subject).map_err(StoreError::Invalid)?;
-        let payload = serde_json::to_string(&subject)?;
-        let identity_number = match &subject.profile {
-            crate::domain::SubjectProfile::Individual(person) => person.identity_number.as_str(),
-            crate::domain::SubjectProfile::Organization(_) => "",
-        };
-        let db = open(&self.path)?;
+        let mut db = open(&self.path)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let identity_number = subject_identity(&subject);
         if !identity_number.is_empty() {
-            let duplicate: bool = db.query_row(
+            let duplicate: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM subjects WHERE identity_number=?1 AND id<>?2)",
                 params![identity_number, subject.id.to_string()],
                 |row| row.get(0),
@@ -229,8 +239,8 @@ impl LocalStore {
                 return Err(StoreError::DuplicateIdentity);
             }
         }
-        db.execute("INSERT INTO subjects(id,code,identity_number,payload) VALUES (?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET code=excluded.code,identity_number=excluded.identity_number,payload=excluded.payload",
-            params![subject.id.to_string(), subject.code, identity_number, payload])?;
+        insert_subject(&tx, &subject, true)?;
+        tx.commit()?;
         Ok(subject)
     }
 
@@ -261,9 +271,7 @@ impl LocalStore {
             // The file commands own attachments. An older form must not restore deleted files.
             case.attachments = serde_json::from_str::<Case>(&payload)?.attachments;
         }
-        let payload = serde_json::to_string(&case)?;
-        tx.execute("INSERT INTO cases(id,code,payload) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET code=excluded.code,payload=excluded.payload",
-            params![case.id.to_string(), case.code, payload])?;
+        insert_case(&tx, &case, true)?;
         tx.commit()?;
         Ok(case)
     }
@@ -464,7 +472,7 @@ impl LocalStore {
                 .into_iter()
                 .collect(),
             period: crate::domain::Period {
-                start: crate::now_in_vietnam().date_naive(),
+                start: None,
                 end: None,
             },
             location: String::new(),
@@ -473,6 +481,7 @@ impl LocalStore {
             behavior: String::new(),
             minutes: None,
             outcome: crate::domain::Outcome::Other {
+                kind: crate::domain::CaseOutcomeKind::Pending,
                 basis: String::new(),
                 reference: String::new(),
             },
@@ -1245,6 +1254,54 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
             fs::copy(entry.path(), target)?;
         }
     }
+    Ok(())
+}
+
+fn load_ledger(db: &Connection) -> Result<Ledger> {
+    let mut subjects = db.prepare("SELECT payload FROM subjects ORDER BY rowid DESC")?;
+    let subjects = subjects
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|row| serde_json::from_str(&row?).map_err(StoreError::Encoding))
+        .collect::<Result<Vec<Subject>>>()?;
+    let mut cases = db.prepare("SELECT payload FROM cases ORDER BY rowid DESC")?;
+    let cases = cases
+        .query_map([], |row| row.get::<_, String>(0))?
+        .map(|row| serde_json::from_str(&row?).map_err(StoreError::Encoding))
+        .collect::<Result<Vec<Case>>>()?;
+    Ok(Ledger { subjects, cases })
+}
+
+fn subject_identity(subject: &Subject) -> &str {
+    match &subject.profile {
+        crate::domain::SubjectProfile::Individual(person) => &person.identity_number,
+        crate::domain::SubjectProfile::Organization(_) => "",
+    }
+}
+
+fn insert_subject(db: &Connection, subject: &Subject, update: bool) -> Result<()> {
+    let insert = "INSERT INTO subjects(id,code,identity_number,payload) VALUES (?1,?2,?3,?4)";
+    let conflict = " ON CONFLICT(id) DO UPDATE SET code=excluded.code,identity_number=excluded.identity_number,payload=excluded.payload";
+    let payload = serde_json::to_string(subject)?;
+    db.execute(
+        &format!("{insert}{}", if update { conflict } else { "" }),
+        params![
+            subject.id.to_string(),
+            subject.code,
+            subject_identity(subject),
+            payload
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_case(db: &Connection, case: &Case, update: bool) -> Result<()> {
+    let insert = "INSERT INTO cases(id,code,payload) VALUES (?1,?2,?3)";
+    let conflict = " ON CONFLICT(id) DO UPDATE SET code=excluded.code,payload=excluded.payload";
+    let payload = serde_json::to_string(case)?;
+    db.execute(
+        &format!("{insert}{}", if update { conflict } else { "" }),
+        params![case.id.to_string(), case.code, payload],
+    )?;
     Ok(())
 }
 

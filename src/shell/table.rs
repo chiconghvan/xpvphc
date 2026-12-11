@@ -33,6 +33,11 @@ impl LedgerTable {
             on_click: None,
         }
     }
+    pub(super) fn set_rows(&mut self, columns: &'static [Header], rows: Vec<Row>) {
+        self.columns = columns;
+        self.rows = rows;
+    }
+
     pub fn on_click_row(&mut self, handler: impl Fn(&mut App) + 'static) {
         self.on_click = Some(Rc::new(handler));
     }

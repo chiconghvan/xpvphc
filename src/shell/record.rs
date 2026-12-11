@@ -20,20 +20,8 @@ use gpui_kit::{
 };
 
 const STEPS: [&str; 3] = ["Đối tượng", "Hồ sơ xử phạt", "Xác nhận thông tin"];
-const OUTCOMES: &[&str] = &[
-    "Xử phạt",
-    "Không ra quyết định xử phạt",
-    "Áp dụng nhắc nhở",
-    "Chuyển truy cứu trách nhiệm hình sự",
-];
-const FORMS: &[&str] = &[
-    "Cảnh cáo",
-    "Đình chỉ hoạt động có thời hạn",
-    "Phạt tiền",
-    "Tịch thu tang vật, phương tiện VPHC",
-    "Trục xuất",
-    "Tước quyền sử dụng giấy phép, chứng chỉ hành nghề có thời hạn",
-];
+const OUTCOMES: &[&str] = CaseOutcomeKind::LABELS;
+const FORMS: &[&str] = SANCTION_LABELS;
 const SUPPLEMENTARY: &[&str] = &[
     "Không áp dụng",
     "Cảnh cáo",
@@ -47,41 +35,34 @@ const SPECS: &[F] = &[
     F::new("case-name", "Tên vụ việc", Kind::Text)
         .required()
         .wide(),
-    F::new("minutes-number", "Số biên bản", Kind::Text)
-        .compact(16.0)
-        .required(),
-    F::new("minutes-maker", "Người lập", Kind::Text).required(),
-    F::new("minutes-date", "Ngày lập", Kind::Date).required(),
-    F::new("minutes-location", "Địa điểm lập", Kind::Text).required(),
+    F::new("minutes-number", "Số biên bản", Kind::Text).compact(16.0),
+    F::new("minutes-maker", "Người lập", Kind::Text),
+    F::new("minutes-date", "Ngày lập", Kind::Date),
+    F::new("minutes-location", "Địa điểm lập", Kind::Text),
     F::new(
         "minutes-violation-location",
         "Địa điểm vi phạm ghi trên BB",
         Kind::Text,
     )
-    .required()
     .wide(),
-    F::new("outcome", "Kết quả xử lý", Kind::Select(OUTCOMES)).required(),
+    F::new("outcome", "Kết quả xử lý", Kind::Select(OUTCOMES)),
     F::new("sector", "Lĩnh vực", Kind::Select(SECTORS)),
-    F::new("violation-date", "Ngày vi phạm", Kind::Date).required(),
-    F::new("violation-end", "Đến ngày", Kind::Date).required(),
-    F::new("violation-location", "Địa điểm vi phạm", Kind::Text).required(),
-    F::new("unit", "Cơ quan lưu hồ sơ", Kind::Text).required(),
-    F::new("decision-number", "Số quyết định", Kind::Text)
-        .compact(16.0)
-        .required(),
-    F::new("decision-date", "Ngày ban hành", Kind::Date).required(),
-    F::new("decision-issuer", "Cơ quan ban hành", Kind::Text).required(),
-    F::new("decision-signer", "Người ký", Kind::Text).required(),
-    F::new("decision-title", "Chức vụ / chức danh", Kind::Text).required(),
-    F::new("behavior", "Hành vi vi phạm", Kind::Long)
-        .required()
-        .wide(),
-    F::new("legal-document", "Văn bản", Kind::Text).required(),
-    F::new("legal-provision", "Điều, khoản, điểm", Kind::Text).required(),
-    F::new("sanction", "Hình thức chính", Kind::Select(FORMS)).required(),
-    F::new("fine", "Mức phạt (đồng)", Kind::Number).required(),
+    F::new("violation-date", "Ngày vi phạm", Kind::Date),
+    F::new("violation-end", "Đến ngày", Kind::Date),
+    F::new("violation-location", "Địa điểm vi phạm", Kind::Text),
+    F::new("unit", "Cơ quan lưu hồ sơ", Kind::Text),
+    F::new("decision-number", "Số quyết định", Kind::Text).compact(16.0),
+    F::new("decision-date", "Ngày ban hành", Kind::Date),
+    F::new("decision-issuer", "Cơ quan ban hành", Kind::Text),
+    F::new("decision-signer", "Người ký", Kind::Text),
+    F::new("decision-title", "Chức vụ / chức danh", Kind::Text),
+    F::new("behavior", "Hành vi vi phạm", Kind::Long).wide(),
+    F::new("legal-document", "Văn bản", Kind::Text),
+    F::new("legal-provision", "Điều, khoản, điểm", Kind::Text),
+    F::new("sanction", "Hình thức chính", Kind::Select(FORMS)),
+    F::new("fine", "Mức phạt (đồng)", Kind::Number),
     F::new("extra", "Hình thức bổ sung", Kind::Select(SUPPLEMENTARY)),
-    F::new("extra-fine", "Mức phạt bổ sung (đồng)", Kind::Number).required(),
+    F::new("extra-fine", "Mức phạt bổ sung (đồng)", Kind::Number),
     F::new("remedy", "Biện pháp khắc phục", Kind::Text),
     F::new("prevention", "Biện pháp ngăn chặn", Kind::Text),
     F::new("prevention-reason", "Lý do áp dụng ngăn chặn", Kind::Text),
@@ -93,9 +74,7 @@ const SPECS: &[F] = &[
     )
     .wide(),
     F::new("outcome-reference", "Số văn bản liên quan", Kind::Text).compact(16.0),
-    F::new("outcome-basis", "Căn cứ và nội dung kết quả", Kind::Long)
-        .required()
-        .wide(),
+    F::new("outcome-basis", "Căn cứ và nội dung kết quả", Kind::Long).wide(),
     F::new("notes", "Ghi chú", Kind::Long).wide(),
 ];
 
@@ -158,7 +137,41 @@ pub struct RecordDraft {
     minutes_id: Id,
     attachments: Vec<Attachment>,
     additional_parties: Vec<SubjectSnapshot>,
+    source_measures: Vec<Measure>,
     _subscriptions: Vec<Subscription>,
+}
+
+// The form edits the first measure of each group. Keep the other rows and
+// metadata without corresponding form fields when saving an imported decision.
+fn retain_measures(source: &[Measure], edited: Vec<Measure>) -> Vec<Measure> {
+    let mut replacements: Vec<_> = edited.into_iter().map(Some).collect();
+    let mut seen = Vec::new();
+    let mut result = Vec::new();
+    for original in source {
+        if seen.contains(&original.group) {
+            result.push(original.clone());
+            continue;
+        }
+        seen.push(original.group);
+        let replacement = replacements.iter_mut().find(|item| {
+            item.as_ref()
+                .is_some_and(|item| item.group == original.group)
+        });
+        if let Some(mut measure) = replacement.and_then(Option::take) {
+            if measure.group == MeasureGroup::Supplementary
+                && measure.sanction_kind == original.sanction_kind
+            {
+                measure.name = original.name.clone();
+            }
+            if measure.group != MeasureGroup::Preventive {
+                measure.reason = original.reason.clone();
+                measure.applied_on = original.applied_on;
+            }
+            result.push(measure);
+        }
+    }
+    result.extend(replacements.into_iter().flatten());
+    result
 }
 
 impl RecordDraft {
@@ -219,11 +232,7 @@ impl RecordDraft {
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
-        let mut initial = vec![
-            ("outcome".to_owned(), OUTCOMES[0].to_owned()),
-            ("sanction".to_owned(), FORMS[2].to_owned()),
-            ("extra".to_owned(), SUPPLEMENTARY[0].to_owned()),
-        ];
+        let mut initial = vec![("extra".to_owned(), SUPPLEMENTARY[0].to_owned())];
         if demo {
             initial.extend(
                 [
@@ -244,7 +253,12 @@ impl RecordDraft {
             };
             add("sector", case.sector.clone());
             add("case-name", case.name.clone());
-            add("violation-date", case.period.start.to_string());
+            add(
+                "violation-date",
+                case.period
+                    .start
+                    .map_or_else(String::new, |date| date.to_string()),
+            );
             add(
                 "violation-end",
                 case.period
@@ -258,7 +272,12 @@ impl RecordDraft {
             if let Some(minutes) = &case.minutes {
                 add("minutes-number", minutes.number.clone());
                 add("minutes-maker", minutes.maker.clone());
-                add("minutes-date", minutes.date.to_string());
+                add(
+                    "minutes-date",
+                    minutes
+                        .date
+                        .map_or_else(String::new, |date| date.to_string()),
+                );
                 add("minutes-location", minutes.location.clone());
                 add(
                     "minutes-violation-location",
@@ -268,13 +287,21 @@ impl RecordDraft {
             match &case.outcome {
                 Outcome::Sanctioned(decision) => {
                     add("decision-number", decision.number.clone());
-                    add("decision-date", decision.date.to_string());
+                    add(
+                        "decision-date",
+                        decision
+                            .date
+                            .map_or_else(String::new, |date| date.to_string()),
+                    );
                     add("decision-issuer", decision.issuer.clone());
                     add("decision-signer", decision.signer.clone());
                     add("decision-title", decision.signer_title.clone());
                     add("legal-document", decision.legal_document.clone());
                     add("legal-provision", decision.provision.clone());
-                    add("sanction", decision.main.kind.label().into());
+                    add(
+                        "sanction",
+                        decision.main.kind.map_or("", SanctionKind::label).into(),
+                    );
                     add("fine", decision.main.fine.unwrap_or(0).to_string());
                     add("circumstances", decision.circumstances.clone());
                     if let Some(measure) = decision
@@ -282,7 +309,12 @@ impl RecordDraft {
                         .iter()
                         .find(|measure| measure.group == MeasureGroup::Supplementary)
                     {
-                        add("extra", measure.name.clone());
+                        add(
+                            "extra",
+                            measure
+                                .sanction_kind
+                                .map_or_else(|| measure.name.clone(), |kind| kind.label().into()),
+                        );
                         add("extra-fine", measure.fine.unwrap_or(0).to_string());
                     }
                     if let Some(measure) = decision
@@ -307,8 +339,12 @@ impl RecordDraft {
                         );
                     }
                 }
-                Outcome::Other { basis, reference } => {
-                    add("outcome", OUTCOMES[1].to_owned());
+                Outcome::Other {
+                    kind,
+                    basis,
+                    reference,
+                } => {
+                    add("outcome", kind.label().to_owned());
                     add("outcome-basis", basis.clone());
                     add("outcome-reference", reference.clone());
                 }
@@ -377,6 +413,9 @@ impl RecordDraft {
             additional_parties: source.map_or_else(Vec::new, |case| {
                 case.parties.iter().skip(1).cloned().collect()
             }),
+            source_measures: source
+                .and_then(Case::decision)
+                .map_or_else(Vec::new, |decision| decision.measures.clone()),
             _subscriptions: subscriptions,
         }
     }
@@ -407,39 +446,12 @@ impl RecordDraft {
             .read(cx)
             .selected_value()
             .and_then(|id| ledger.subject(*id));
-        let mut check = Validation::default();
-        check.require("subject", subject.is_some(), "Cần chọn đối tượng vi phạm.");
-        check.require(
-            "violation-date",
-            date("violation-date").is_some(),
-            "Cần chọn ngày vi phạm.",
-        );
-        if self.range {
-            check.require(
-                "violation-end",
-                date("violation-end").is_some(),
-                "Cần chọn ngày kết thúc.",
-            );
-        }
-        if self.has_minutes {
-            check.require(
-                "minutes-date",
-                date("minutes-date").is_some(),
-                "Cần chọn ngày lập biên bản.",
-            );
-        }
-        if self.has_decision(cx) {
-            check.require(
-                "decision-date",
-                date("decision-date").is_some(),
-                "Cần chọn ngày ban hành quyết định.",
-            );
-        }
-
-        let fallback = chrono::NaiveDate::MIN;
         let mut measures = Vec::new();
         let outcome = if self.has_decision(cx) {
-            let kind = SanctionKind::ALL[self.fields.index("sanction", cx).unwrap_or(2)];
+            let kind = self
+                .fields
+                .index("sanction", cx)
+                .map(|index| SanctionKind::ALL[index]);
             if let Some(index) = self.fields.index("extra", cx).filter(|index| *index > 0) {
                 let extra = SanctionKind::ALL[index - 1];
                 measures.push(Measure {
@@ -460,7 +472,11 @@ impl RecordDraft {
                 ("prevention", MeasureGroup::Preventive),
             ] {
                 let name = text(key);
-                if !name.is_empty() {
+                if !name.is_empty()
+                    || (group == MeasureGroup::Preventive
+                        && (!text("prevention-reason").is_empty()
+                            || date("prevention-date").is_some()))
+                {
                     measures.push(Measure {
                         group,
                         name,
@@ -482,7 +498,7 @@ impl RecordDraft {
             Outcome::Sanctioned(Decision {
                 id: self.decision_id,
                 number: text("decision-number"),
-                date: date("decision-date").unwrap_or(fallback),
+                date: date("decision-date"),
                 issuer: text("decision-issuer"),
                 signer: text("decision-signer"),
                 signer_title: text("decision-title"),
@@ -490,27 +506,37 @@ impl RecordDraft {
                 provision: text("legal-provision"),
                 main: Sanction {
                     kind,
-                    fine: if kind == SanctionKind::Fine {
+                    fine: if kind == Some(SanctionKind::Fine) {
                         fine("fine")
                     } else {
                         None
                     },
                 },
-                measures,
+                measures: retain_measures(&self.source_measures, measures),
                 circumstances: text("circumstances"),
             })
         } else {
             Outcome::Other {
+                kind: self
+                    .fields
+                    .index("outcome", cx)
+                    .map_or(CaseOutcomeKind::Pending, |index| {
+                        CaseOutcomeKind::ALL[index]
+                    }),
                 basis: text("outcome-basis"),
                 reference: text("outcome-reference"),
             }
         };
-        let mut parties = self.additional_parties.clone();
-        if let Some(subject) = subject {
-            if !parties.iter().any(|party| party.id == subject.id) {
-                parties.push(SubjectSnapshot::from(subject));
-            }
-        }
+        let parties = subject
+            .into_iter()
+            .map(SubjectSnapshot::from)
+            .chain(
+                self.additional_parties
+                    .iter()
+                    .filter(|party| subject.is_none_or(|subject| party.id != subject.id))
+                    .cloned(),
+            )
+            .collect();
         let case = Case {
             id: self.id,
             code: self.code.clone(),
@@ -518,22 +544,18 @@ impl RecordDraft {
             trashed: false,
             parties,
             period: Period {
-                start: date("violation-date").unwrap_or(fallback),
+                start: date("violation-date"),
                 end: self.range.then(|| date("violation-end")).flatten(),
             },
             location: text("violation-location"),
             unit: text("unit"),
             sector: text("sector"),
-            behavior: if self.has_decision(cx) {
-                text("behavior")
-            } else {
-                String::new()
-            },
+            behavior: text("behavior"),
             minutes: self.has_minutes.then(|| Minutes {
                 id: self.minutes_id,
                 number: text("minutes-number"),
                 maker: text("minutes-maker"),
-                date: date("minutes-date").unwrap_or(fallback),
+                date: date("minutes-date"),
                 location: text("minutes-location"),
                 violation_location: text("minutes-violation-location"),
             }),
@@ -541,20 +563,7 @@ impl RecordDraft {
             notes: text("notes"),
             attachments: self.attachments.clone(),
         };
-        let required = check.finish(());
-        let business = validate_case(&case, ledger);
-        match (required, business) {
-            (Ok(()), Ok(())) => Ok(case),
-            (a, b) => {
-                let mut errors = a.err().unwrap_or_default();
-                for error in b.err().unwrap_or_default() {
-                    if !errors.iter().any(|existing| existing.field == error.field) {
-                        errors.push(error);
-                    }
-                }
-                Err(errors)
-            }
-        }
+        validate_case(&case, ledger).map(|()| case)
     }
 }
 
@@ -655,7 +664,7 @@ impl Shell {
                     .gap_2()
                     .child(placeholder(
                         "Chưa có đối tượng",
-                        "Tạo hồ sơ cá nhân hoặc tổ chức để ghi sổ vụ việc.",
+                        "Bạn có thể tiếp tục hoặc thêm đối tượng để liên kết.",
                     ))
                     .child(
                         Button::new("record-new-subject")
@@ -672,6 +681,7 @@ impl Shell {
         }
         let picker = Select::new(&draft.subject_picker)
             .id("record-subject")
+            .cleanable(true)
             .w_full()
             .placeholder("Chọn đối tượng…")
             .accessibility_label("Đối tượng vi phạm");
@@ -749,7 +759,11 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(fields.grid(["violation-location", "unit"], columns, &draft.errors));
+            .child(fields.grid(
+                ["violation-location", "unit", "behavior"],
+                columns,
+                &draft.errors,
+            ));
         let decision = if draft.has_decision(cx) {
             let mut keys = vec![
                 "decision-number",
@@ -757,7 +771,6 @@ impl Shell {
                 "decision-issuer",
                 "decision-signer",
                 "decision-title",
-                "behavior",
                 "legal-document",
                 "legal-provision",
                 "sanction",
@@ -836,7 +849,10 @@ impl Shell {
             .when_some(case.decision(), |panel, decision| {
                 panel.child(details([
                     ("Số quyết định", decision.number.clone()),
-                    ("Ngày ban hành", format_date(decision.date)),
+                    (
+                        "Ngày ban hành",
+                        decision.date.map_or_else(String::new, format_date),
+                    ),
                     ("Cơ quan ban hành", decision.issuer.clone()),
                     (
                         "Người ký",
@@ -847,7 +863,10 @@ impl Shell {
                         "Căn cứ",
                         format!("{} · {}", decision.legal_document, decision.provision),
                     ),
-                    ("Hình thức chính", decision.main.kind.label().into()),
+                    (
+                        "Hình thức chính",
+                        decision.main.kind.map_or("", SanctionKind::label).into(),
+                    ),
                     (
                         "Tiền phạt",
                         if case.fine() == 0 {
@@ -868,7 +887,10 @@ impl Shell {
                 ]))
             })
             .when_some(
-                if let Outcome::Other { basis, reference } = &case.outcome {
+                if let Outcome::Other {
+                    basis, reference, ..
+                } = &case.outcome
+                {
                     Some((basis, reference))
                 } else {
                     None
@@ -899,20 +921,6 @@ impl Shell {
             return;
         }
         match draft.step {
-            0 if draft.subject_picker.read(cx).selected_value().is_none() => {
-                draft.errors = vec![FieldError {
-                    field: "subject",
-                    message: "Cần chọn đối tượng vi phạm.",
-                }];
-                if !self.ledger.subjects.is_empty() {
-                    draft
-                        .subject_picker
-                        .read(cx)
-                        .focus_handle(cx)
-                        .focus(window, cx);
-                }
-                self.scroll_to_top(window, cx);
-            }
             0 => {
                 draft.errors.clear();
                 draft.step = 1;
@@ -1022,5 +1030,37 @@ impl Shell {
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         self.content_focus.focus(window, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editing_a_decision_keeps_additional_imported_measures_and_metadata() {
+        let imported = Measure {
+            group: MeasureGroup::Remedy,
+            name: "Khôi phục tình trạng ban đầu".into(),
+            reason: "Lý do trong hồ sơ".into(),
+            applied_on: parse_date("10/12/2026"),
+            sanction_kind: None,
+            fine: None,
+        };
+        let additional = Measure {
+            name: "Thu hồi hàng hóa".into(),
+            ..imported.clone()
+        };
+        let changed = Measure {
+            name: "Khôi phục một phần".into(),
+            reason: String::new(),
+            applied_on: None,
+            ..imported.clone()
+        };
+        let result = retain_measures(&[imported.clone(), additional.clone()], vec![changed]);
+        assert_eq!(result[0].name, "Khôi phục một phần");
+        assert_eq!(result[0].reason, imported.reason);
+        assert_eq!(result[0].applied_on, imported.applied_on);
+        assert_eq!(result[1], additional);
     }
 }

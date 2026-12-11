@@ -1,5 +1,6 @@
 mod case_detail;
 mod catalog;
+mod excel_import;
 mod files;
 mod forms;
 pub mod navigation;
@@ -201,6 +202,7 @@ pub struct Shell {
     database_path_input: Entity<InputState>,
     storage_directory_input: Entity<InputState>,
     catalogs: catalog::Catalogs,
+    excel_import: excel_import::ImportScene,
     ledger_generation: u64,
     record: Option<record::RecordDraft>,
     document_draft: Option<case_detail::DocumentDraft>,
@@ -391,6 +393,7 @@ impl Shell {
             database_path_input,
             storage_directory_input,
             catalogs,
+            excel_import: excel_import::ImportScene::new(window, cx),
             ledger_generation: 0,
             record: None,
             document_draft: None,
@@ -490,6 +493,7 @@ impl Shell {
                 },
             ));
         }
+        self.subscribe_excel_import(window, cx);
         self.subscriptions
             .push(cx.observe_window_bounds(window, |shell, window, cx| {
                 if let gpui_kit::WindowBounds::Windowed(bounds) = window.window_bounds()
@@ -752,7 +756,7 @@ impl Shell {
             Child::Record => {
                 let selected = match self.navigation.child() {
                     Some(Child::Subject(id)) => Some(id),
-                    _ => self.ledger.subjects.first().map(|subject| subject.id),
+                    _ => None,
                 };
                 self.record = Some(record::RecordDraft::new(
                     &self.ledger,
@@ -884,6 +888,9 @@ impl Shell {
         if self.form_busy() {
             return;
         }
+        if page.is_none() && self.close_import_detail(window, cx) {
+            return;
+        }
         let changed = self
             .navigation
             .children()
@@ -933,7 +940,8 @@ impl Shell {
     }
 
     fn form_busy(&self) -> bool {
-        self.record.as_ref().is_some_and(|draft| draft.busy)
+        self.excel_import.is_busy()
+            || self.record.as_ref().is_some_and(|draft| draft.busy)
             || self.subject_draft.as_ref().is_some_and(|draft| draft.busy)
             || self.numbering.as_ref().is_some_and(|draft| draft.busy)
             || self.document_draft.as_ref().is_some_and(|draft| draft.busy)
@@ -1366,8 +1374,12 @@ impl Shell {
                             ),
                             (
                                 "Hình thức chính",
-                                case.decision()
-                                    .map_or(String::new(), |d| d.main.kind.label().into()),
+                                case.decision().map_or(String::new(), |d| {
+                                    d.main
+                                        .kind
+                                        .map_or("", crate::domain::SanctionKind::label)
+                                        .into()
+                                }),
                             ),
                             (
                                 "Tiền phạt",
@@ -1420,6 +1432,24 @@ impl Shell {
         body: AnyElement,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        Self::lookup_preview_frame(
+            id,
+            hide,
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(div().p_3().pr(Scrollbar::width()).child(body))
+                .overflow_y_scrollbar(),
+            cx,
+        )
+    }
+
+    fn lookup_preview_frame(
+        id: &'static str,
+        hide: Button,
+        body: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         v_flex()
             .id(id)
             .test_support()
@@ -1449,13 +1479,7 @@ impl Shell {
                             .tooltip("Ẩn xem nhanh (Esc)"),
                     ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().p_3().pr(Scrollbar::width()).child(body))
-                    .overflow_y_scrollbar(),
-            )
+            .child(body)
     }
 
     fn lookup_workspace(&self, page: Page, width: Pixels, cx: &Context<Self>) -> AnyElement {
@@ -1593,10 +1617,23 @@ impl Shell {
         cx.notify();
     }
 
+    fn available_workspace_width(&self, viewport: Pixels, cx: &gpui_kit::App) -> Pixels {
+        let rem = cx.theme().font_size;
+        if compact_sidebar(viewport, rem) || self.sidebar_collapsed == Some(true) {
+            (viewport - ICON_RAIL_WIDTH - rem).max(px(0.0))
+        } else {
+            let sidebar_width = sidebar_panel_width(self.sidebar_panes.read(cx), rem);
+            (viewport - sidebar_width - rem * 2.0).max(px(0.0))
+        }
+    }
+
     fn root_page(&self, width: Pixels, cx: &Context<Self>) -> AnyElement {
         let page = self.navigation.page();
         if page == Page::Settings {
             return self.render_settings(cx);
+        }
+        if page == Page::Import {
+            return self.render_excel_import(width, cx);
         }
         if page == Page::NumberedDocuments {
             return self.render_numbered_documents(width, cx);
@@ -1765,12 +1802,8 @@ impl Render for Shell {
         let collapsed = self.sidebar_collapsed.unwrap_or(narrow_window);
         let overlay = narrow_window && !collapsed;
         let short = viewport.height < rem * 31.0;
+        let width = self.available_workspace_width(viewport.width, cx);
         let sidebar_width = sidebar_panel_width(self.sidebar_panes.read(cx), rem);
-        let width = if collapsed || overlay {
-            (viewport.width - ICON_RAIL_WIDTH - rem).max(px(0.0))
-        } else {
-            (viewport.width - sidebar_width - rem * 2.0).max(px(0.0))
-        };
         let title = self.navigation.child().map_or(page.label(), Child::label);
         let content = match self.navigation.child() {
             Some(child) => self.child_page(child, width, cx).into_any_element(),

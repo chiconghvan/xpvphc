@@ -21,7 +21,6 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, ExternalPaths, Window, div, rems};
 
-const GENDERS: &[&str] = &["Nam", "Nữ", "Khác"];
 const ORG: &[F] = &[
     F::new("organization-name", "Tên tổ chức", Kind::Text)
         .required()
@@ -72,7 +71,7 @@ const DELEGATE_KEYS: [&str; 9] = [
     "delegate-phone",
 ];
 
-fn person_specs(keys: [&'static str; 9], standard: bool, representative: bool) -> [F; 9] {
+fn person_specs(keys: [&'static str; 9], required: bool) -> [F; 9] {
     let labels = [
         "Họ và tên",
         "Ngày sinh",
@@ -103,7 +102,7 @@ fn person_specs(keys: [&'static str; 9], standard: bool, representative: bool) -
             3 | 8 => field.compact(12.0),
             _ => field,
         };
-        if i == 0 || (standard && matches!(i, 1 | 2 | 3 | 6)) || (representative && i == 7) {
+        if required && matches!(i, 0 | 1 | 3) {
             field.required()
         } else {
             field
@@ -203,11 +202,11 @@ impl SubjectDraft {
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect::<Vec<_>>();
         let fields = Fields::new(
-            person_specs(PERSON_KEYS, true, false)
+            person_specs(PERSON_KEYS, true)
                 .into_iter()
                 .chain(ORG.iter().copied())
-                .chain(person_specs(REP_KEYS, true, true))
-                .chain(person_specs(DELEGATE_KEYS, false, false))
+                .chain(person_specs(REP_KEYS, false))
+                .chain(person_specs(DELEGATE_KEYS, false))
                 .chain(EXTRA.iter().copied()),
             &initial_refs,
             window,
@@ -328,7 +327,14 @@ impl Shell {
                     .gap_4()
                     .child(section(
                         "Thông tin tổ chức",
-                        fields.grid(ORG.iter().map(|field| field.key), columns, &draft.errors),
+                        v_flex()
+                            .gap_2()
+                            .child(super::widgets::caption(ORGANIZATION_ID_REQUIREMENT, cx))
+                            .child(fields.grid(
+                                ORG.iter().map(|field| field.key),
+                                columns,
+                                &draft.errors,
+                            )),
                     ))
                     .child(section(
                         "Người đại diện",

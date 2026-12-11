@@ -188,7 +188,7 @@ impl Example {
             id: Id::from_u128(2000 + self.fixture_id),
             number: format!("BB-2026-{:04}", self.fixture_id),
             maker: "An Hòa".into(),
-            date: end.unwrap_or(start),
+            date: Some(end.unwrap_or(start)),
             location: "Trụ sở đơn vị".into(),
             violation_location: subject.address().into(),
         });
@@ -196,18 +196,18 @@ impl Example {
             Some(date) => Outcome::Sanctioned(Decision {
                 id: Id::from_u128(3000 + self.fixture_id),
                 number: self.number.into(),
-                date,
+                date: Some(date),
                 issuer: UNIT.into(),
                 signer: "Nguyễn Minh Sơn".into(),
                 signer_title: "Người có thẩm quyền".into(),
                 legal_document: "Văn bản lưu cùng quyết định mẫu".into(),
                 provision: "Điều khoản ghi trên quyết định mẫu".into(),
                 main: Sanction {
-                    kind: if self.fine > 0 {
+                    kind: Some(if self.fine > 0 {
                         SanctionKind::Fine
                     } else {
                         SanctionKind::Warning
-                    },
+                    }),
                     fine: (self.fine > 0).then_some(self.fine),
                 },
                 measures: self
@@ -230,6 +230,7 @@ impl Example {
                 circumstances: String::new(),
             }),
             None => Outcome::Other {
+                kind: crate::domain::CaseOutcomeKind::NoDecision,
                 basis: "Kết luận ghi trong hồ sơ lưu.".into(),
                 reference: "KL-2026-0191".into(),
             },
@@ -240,7 +241,10 @@ impl Example {
             name: String::new(),
             trashed: false,
             parties: vec![SubjectSnapshot::from(subject)],
-            period: Period { start, end },
+            period: Period {
+                start: Some(start),
+                end,
+            },
             location: subject.address().into(),
             unit: UNIT.into(),
             sector: self.sector.into(),

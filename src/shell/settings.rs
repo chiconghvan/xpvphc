@@ -294,6 +294,7 @@ impl Shell {
                 self.file_cleanup_pending = store.retry_case_file_cleanup().is_err();
                 self.local_store = Some(store);
                 self.ledger_generation = self.ledger_generation.wrapping_add(1);
+                self.excel_import.reset(cx);
                 self.subject_file_busy = None;
                 self.deleting_file = None;
                 self.trash_purge_busy = None;
@@ -346,6 +347,7 @@ impl Shell {
                 self.file_cleanup_pending = store.retry_case_file_cleanup().is_err();
                 self.local_store = Some(store);
                 self.ledger_generation = self.ledger_generation.wrapping_add(1);
+                self.excel_import.reset(cx);
                 self.subject_file_busy = None;
                 self.deleting_file = None;
                 self.trash_purge_busy = None;
