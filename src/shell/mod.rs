@@ -1302,6 +1302,19 @@ impl Shell {
         let body = match selected.and_then(|id| self.ledger.case(id)) {
             Some(case) => {
                 let id = case.id;
+                let (summary, first_detail) = if trash {
+                    let summary = if case.behavior.is_empty() {
+                        case.outcome.label().to_owned()
+                    } else {
+                        case.behavior.clone()
+                    };
+                    (summary, ("Tên vụ việc", case.display_name().to_owned()))
+                } else {
+                    (
+                        case.display_name().to_owned(),
+                        ("Hành vi vi phạm", case.behavior.clone()),
+                    )
+                };
                 v_flex()
                     .gap_3()
                     .child(
@@ -1351,14 +1364,10 @@ impl Shell {
                                 shell.open(Child::Case(id, CaseTab::Overview), window, cx);
                             })),
                     )
-                    .child(div().child(if case.behavior.is_empty() {
-                        case.outcome.label().to_owned()
-                    } else {
-                        case.behavior.clone()
-                    }))
+                    .child(div().child(summary))
                     .child(
                         details([
-                            ("Tên vụ việc", case.display_name().to_owned()),
+                            first_detail,
                             ("Đối tượng", case.party_names()),
                             ("Ngày vi phạm", case.period.display()),
                             ("Lĩnh vực", case.sector.clone()),
@@ -1456,6 +1465,7 @@ impl Shell {
             .size_full()
             .min_h_0()
             .min_w_0()
+            .text_sm()
             .child(
                 h_flex()
                     .h_8()
@@ -1465,12 +1475,7 @@ impl Shell {
                     .flex_none()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Xem nhanh"),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Xem nhanh"))
                     .child(
                         hide.small()
                             .ghost()

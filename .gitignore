@@ -5,10 +5,11 @@
 # Local demo data and reference material
 /demo-data/
 /docs/*
-!/docs/import-excel-sample/
+/docs/import-excel-sample/
 /docs/import-excel-sample/*
-!/docs/import-excel-sample/Mau_nhap_*.xlsx
+/docs/import-excel-sample/Mau_nhap_*.xlsx
 /specs/
+
 
 # Local tooling and editor settings
 /.specify/

@@ -788,6 +788,14 @@ impl LocalStore {
         document: NumberedDocument,
         source: &Path,
     ) -> Result<NumberedDocument> {
+        self.issue_document(document, Some(source), None)
+    }
+
+    pub(crate) fn save_numbered_document_optional(
+        &self,
+        document: NumberedDocument,
+        source: Option<&Path>,
+    ) -> Result<NumberedDocument> {
         self.issue_document(document, source, None)
     }
 
@@ -799,13 +807,24 @@ impl LocalStore {
         subject_id: Option<Id>,
         ledger: &Ledger,
     ) -> Result<NumberedDocument> {
+        self.issue_document(document, Some(source), Some((name, subject_id, ledger)))
+    }
+
+    pub(crate) fn save_numbered_document_with_case_optional(
+        &self,
+        document: NumberedDocument,
+        source: Option<&Path>,
+        name: &str,
+        subject_id: Option<Id>,
+        ledger: &Ledger,
+    ) -> Result<NumberedDocument> {
         self.issue_document(document, source, Some((name, subject_id, ledger)))
     }
 
     fn issue_document(
         &self,
         mut document: NumberedDocument,
-        source: &Path,
+        source: Option<&Path>,
         new_case: Option<(&str, Option<Id>, &Ledger)>,
     ) -> Result<NumberedDocument> {
         let kind = document.kind.ok_or(StoreError::MissingDocumentKind)?;
@@ -817,22 +836,27 @@ impl LocalStore {
         {
             return Err(StoreError::InvalidDocument);
         }
-        let bytes = fs::read(source)?;
-        if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
-            return Err(StoreError::AttachmentSize);
-        }
-        let extension = source
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if ![
-            "pdf", "doc", "docx", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
-        ]
-        .contains(&extension.as_str())
-        {
-            return Err(StoreError::InvalidDocument);
-        }
+        let attachment = if let Some(source) = source {
+            let bytes = fs::read(source)?;
+            if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
+                return Err(StoreError::AttachmentSize);
+            }
+            let extension = source
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if ![
+                "pdf", "doc", "docx", "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
+            ]
+            .contains(&extension.as_str())
+            {
+                return Err(StoreError::InvalidDocument);
+            }
+            Some((source, bytes, extension))
+        } else {
+            None
+        };
         let suffix = document
             .suffix
             .map(|value| value.to_ascii_lowercase().to_string())
@@ -859,12 +883,20 @@ impl LocalStore {
             .unwrap_or(Path::new("."))
             .join("vu-viec")
             .join(&case_code);
-        let filename = format!("document-{}.{extension}", document.id);
-        document.file_name = source.file_name().map_or_else(
-            || "Tài liệu".into(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        document.relative_path = format!("vu-viec/{case_code}/{filename}");
+        let filename = attachment
+            .as_ref()
+            .map(|(_, _, extension)| format!("document-{}.{extension}", document.id));
+        document.file_name = attachment
+            .as_ref()
+            .map_or_else(String::new, |(source, _, _)| {
+                source.file_name().map_or_else(
+                    || "Tài liệu".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            });
+        document.relative_path = filename.as_ref().map_or_else(String::new, |filename| {
+            format!("vu-viec/{case_code}/{filename}")
+        });
         let case_payload: String = tx.query_row(
             "SELECT payload FROM cases WHERE id=?1",
             [document.case_id.to_string()],
@@ -875,44 +907,52 @@ impl LocalStore {
             return Err(StoreError::NotFound);
         }
 
-        let attachment_id = Id::new_v4();
         let numbered_at = crate::now_in_vietnam();
-        document.attachment_id = Some(attachment_id);
+        let attachment_id = attachment.as_ref().map(|_| Id::new_v4());
+        document.attachment_id = attachment_id;
         document.numbered_at = Some(numbered_at);
         document.suffix = suffix.chars().next();
-        case.attachments.push(Attachment {
-            id: attachment_id,
-            name: document.file_name.clone(),
-            document_type: "Văn bản cấp số".into(),
-            folio: String::new(),
-            bytes: bytes.len() as u64,
-            sha256: String::new(),
-        });
+        if let (Some(attachment_id), Some((_, bytes, _))) = (attachment_id, attachment.as_ref()) {
+            case.attachments.push(Attachment {
+                id: attachment_id,
+                name: document.file_name.clone(),
+                document_type: "Văn bản cấp số".into(),
+                folio: String::new(),
+                bytes: bytes.len() as u64,
+                sha256: String::new(),
+            });
+        }
         tx.execute(
             "UPDATE cases SET payload=?1 WHERE id=?2",
             params![serde_json::to_string(&case)?, document.case_id.to_string()],
         )?;
-        tx.execute(
-            "INSERT INTO attachments(id,case_id,payload,relative_path) VALUES (?1,?2,?3,?4)",
-            params![
-                attachment_id.to_string(),
-                document.case_id.to_string(),
-                bytes,
-                document.relative_path
-            ],
-        )?;
+        if let (Some(attachment_id), Some((_, bytes, _))) = (attachment_id, attachment.as_ref()) {
+            tx.execute(
+                "INSERT INTO attachments(id,case_id,payload,relative_path) VALUES (?1,?2,?3,?4)",
+                params![
+                    attachment_id.to_string(),
+                    document.case_id.to_string(),
+                    bytes,
+                    document.relative_path
+                ],
+            )?;
+        }
         tx.execute(
             "INSERT INTO numbered_documents(id,book_id,case_id,number,suffix,issue_date,summary,notes,file_name,relative_path,kind,numbered_at,attachment_id)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![document.id.to_string(), document.book_id.to_string(), document.case_id.to_string(),
                 document.number, suffix, document.issue_date.to_string(), document.summary,
                 document.notes, document.file_name, document.relative_path, kind.code(),
-                numbered_at.to_rfc3339(), attachment_id.to_string()],
+                numbered_at.to_rfc3339(), attachment_id.map_or_else(String::new, |id| id.to_string())],
         )?;
-        let path = directory.join(filename);
-        publish_numbered_file(&path, &bytes)?;
+        let path = filename.map(|filename| directory.join(filename));
+        if let (Some(path), Some((_, bytes, _))) = (&path, &attachment) {
+            publish_numbered_file(path, bytes)?;
+        }
         if let Err(error) = tx.commit() {
-            let _ = fs::remove_file(path);
+            if let Some(path) = path {
+                let _ = fs::remove_file(path);
+            }
             return Err(error.into());
         }
         Ok(document)
@@ -1559,16 +1599,11 @@ fn migrate_business_codes(db: &mut Connection) -> Result<()> {
         if case.code.is_empty() || !used_case_codes.insert(case.code.clone()) {
             case.code = next_unique_code("VV", &mut used_case_codes);
         }
-        case.parties = case
-            .parties
-            .iter()
-            .map(|party| {
-                subjects_by_id
-                    .get(&party.id.to_string())
-                    .map(SubjectSnapshot::from)
-                    .ok_or(StoreError::NotFound)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        for party in &mut case.parties {
+            if let Some(subject) = subjects_by_id.get(&party.id.to_string()) {
+                *party = SubjectSnapshot::from(subject);
+            }
+        }
         let payload = serde_json::to_string(&case)?;
         tx.execute(
             "UPDATE cases SET code=?1,payload=?2 WHERE id=?3",
@@ -1769,6 +1804,31 @@ mod tests {
         assert_eq!(store.subject_by_code(&subject.code).unwrap().id, subject.id);
         assert_eq!(store.case_by_code(&case.code).unwrap().id, case.id);
         assert_eq!(case.parties[0].subject_code, subject.code);
+    }
+
+    #[test]
+    fn opens_database_with_a_missing_subject_and_preserves_its_case_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let ledger = demo::ledger();
+        let case = &ledger.cases[0];
+        let snapshot = &case.parties[0];
+        let subject = ledger.subject(snapshot.id).unwrap();
+        store.save_subject(subject.clone()).unwrap();
+        let saved_case = store
+            .create_incomplete_case("Vụ việc thử nghiệm", Some(subject.id), &ledger)
+            .unwrap();
+        store.set_case_trashed(saved_case.id, true).unwrap();
+        store.delete_subject_by_code(&subject.code).unwrap();
+        let mut replacement = subject.clone();
+        replacement.id = Id::new_v4();
+        store.save_subject(replacement.clone()).unwrap();
+
+        let reopened = LocalStore::open_file(store.path()).unwrap().load().unwrap();
+        let restored_case = reopened.case(saved_case.id).unwrap();
+        assert!(restored_case.trashed);
+        assert_eq!(restored_case.parties, saved_case.parties);
+        assert_eq!(reopened.subject_cases(replacement.id).count(), 0);
     }
 
     #[test]

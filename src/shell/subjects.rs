@@ -931,7 +931,6 @@ impl Shell {
 
     fn subject_saved(&mut self, subject: Subject, window: &mut Window, cx: &mut Context<Self>) {
         let id = subject.id;
-        let code = subject.code.clone();
         let was_edit = matches!(self.navigation.child(), Some(Child::EditSubject(_)));
         self.ledger.subjects.retain(|existing| existing.id != id);
         self.ledger.subjects.insert(0, subject);
@@ -939,11 +938,7 @@ impl Shell {
         let mut changed_cases = Vec::new();
         if let Some(snapshot) = snapshot {
             for case in &mut self.ledger.cases {
-                if let Some(party) = case
-                    .parties
-                    .iter_mut()
-                    .find(|party| party.subject_code == code)
-                {
+                if let Some(party) = case.parties.iter_mut().find(|party| party.id == id) {
                     *party = snapshot.clone();
                     changed_cases.push(case.clone());
                 }

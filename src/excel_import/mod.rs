@@ -48,23 +48,6 @@ impl ImportKind {
         }
     }
 
-    pub fn template_bytes(self) -> &'static [u8] {
-        match self {
-            Self::Individual => {
-                include_bytes!("../../docs/import-excel-sample/Mau_nhap_doi_tuong_ca_nhan.xlsx")
-            }
-            Self::Organization => {
-                include_bytes!("../../docs/import-excel-sample/Mau_nhap_doi_tuong_to_chuc.xlsx")
-            }
-            Self::IndividualCase => {
-                include_bytes!("../../docs/import-excel-sample/Mau_nhap_vu_viec_ca_nhan.xlsx")
-            }
-            Self::OrganizationCase => {
-                include_bytes!("../../docs/import-excel-sample/Mau_nhap_vu_viec_to_chuc.xlsx")
-            }
-        }
-    }
-
     pub const fn is_case(self) -> bool {
         matches!(self, Self::IndividualCase | Self::OrganizationCase)
     }

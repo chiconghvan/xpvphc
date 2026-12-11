@@ -545,12 +545,10 @@ impl Ledger {
     }
 
     pub fn subject_cases(&self, id: Id) -> impl Iterator<Item = &Case> {
-        self.cases.iter().filter(move |case| {
-            self.subject(id).is_some_and(|subject| {
-                case.parties
-                    .iter()
-                    .any(|party| party.subject_code == subject.code)
-            })
+        self.subject(id).into_iter().flat_map(move |_| {
+            self.cases
+                .iter()
+                .filter(move |case| case.parties.iter().any(|party| party.id == id))
         })
     }
 }

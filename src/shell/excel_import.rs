@@ -585,6 +585,8 @@ impl Shell {
             let _ = owner.update_in(cx, |shell, window, cx| match result {
                 Ok(Ok(Some(path))) => shell.run_job(
                     move || {
+                        let template = excel_import::template(kind)
+                            .map_err(|_| "Không tạo được tệp mẫu Excel.".to_owned())?;
                         let confirmed_path = path
                             .extension()
                             .and_then(|ext| ext.to_str())
@@ -602,7 +604,7 @@ impl Shell {
                                 .filter(|path| !path.as_os_str().is_empty())
                                 .unwrap_or(Path::new("."));
                             let mut file = tempfile::NamedTempFile::new_in(parent)?;
-                            file.write_all(kind.template_bytes())?;
+                            file.write_all(&template)?;
                             // The picker confirmed only the original path.
                             if confirmed_path {
                                 file.persist(destination).map_err(|error| error.error)?;
@@ -847,7 +849,7 @@ impl Shell {
                         scene_title(format!("Chi tiết dòng {}", row.row))
                             .id("excel-row-title")
                             .test_support()
-                            .text_base(),
+                            .text_sm(),
                     ),
                 )
                 .when(input.kind.is_case(), |body| {

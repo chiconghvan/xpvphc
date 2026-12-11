@@ -994,115 +994,111 @@ impl Shell {
             });
         let replacement = draft.file.is_some();
         let hint = if draft.editing.is_some() {
-            "Tối đa 32 MB."
+            "Không bắt buộc. Tối đa 32 MB."
         } else {
-            "PDF, Word hoặc ảnh. Tối đa 32 MB."
+            "Không bắt buộc. PDF, Word hoặc ảnh. Tối đa 32 MB."
         };
         Form::vertical().w_full().child(
-            Field::new()
-                .label("Tệp văn bản")
-                .required(draft.editing.is_none())
-                .child(
-                    v_flex()
-                        .id("numbering-file-drop")
-                        .test_support()
-                        .gap_2()
-                        .p_2()
-                        .min_w_0()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .rounded(cx.theme().radius)
-                        .drag_over::<ExternalPaths>(|style, _, _, cx| {
-                            style.bg(cx.theme().accent).border_color(cx.theme().primary)
-                        })
-                        .on_drag_move::<ExternalPaths>(|drag, window, cx| {
-                            // GPUI 0.13 translates Finder events after updating input modality.
-                            // Restore pointer hit testing when the user typed before dragging.
-                            if window.last_input_was_keyboard() {
-                                window.dispatch_event(drag.event.clone().to_platform_input(), cx);
-                            }
-                        })
-                        .on_drop(cx.listener(|shell, paths: &ExternalPaths, _, cx| {
-                            shell.accept_numbered_file(paths.paths(), cx)
-                        }))
-                        .child(caption(
-                            if file_name.is_some() {
-                                "Thả tệp để thay thế"
-                            } else if draft.editing.is_some() {
-                                "Chưa có tệp"
+            Field::new().label("Tệp văn bản").child(
+                v_flex()
+                    .id("numbering-file-drop")
+                    .test_support()
+                    .gap_2()
+                    .p_2()
+                    .min_w_0()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| {
+                        style.bg(cx.theme().accent).border_color(cx.theme().primary)
+                    })
+                    .on_drag_move::<ExternalPaths>(|drag, window, cx| {
+                        // GPUI 0.13 translates Finder events after updating input modality.
+                        // Restore pointer hit testing when the user typed before dragging.
+                        if window.last_input_was_keyboard() {
+                            window.dispatch_event(drag.event.clone().to_platform_input(), cx);
+                        }
+                    })
+                    .on_drop(cx.listener(|shell, paths: &ExternalPaths, _, cx| {
+                        shell.accept_numbered_file(paths.paths(), cx)
+                    }))
+                    .child(caption(
+                        if file_name.is_some() {
+                            "Thả tệp để thay thế"
+                        } else if draft.editing.is_some() {
+                            "Chưa có tệp · có thể bổ sung sau"
+                        } else {
+                            "Thả tệp vào đây hoặc cấp số không kèm tệp"
+                        },
+                        cx,
+                    ))
+                    .child(caption(hint, cx))
+                    .when_some(file_name.clone(), |view, name| {
+                        view.child(
+                            if let Some(document) = draft.editing.as_ref().filter(|_| !replacement)
+                            {
+                                self.file_card(
+                                    format!("numbered-file-{}", document.id),
+                                    name,
+                                    None,
+                                    self.numbered_file_source(document),
+                                    FileTarget::Numbered(document.id),
+                                    cx,
+                                )
+                                .into_any_element()
                             } else {
-                                "Thả tệp vào đây"
+                                div().min_w_0().child(name).into_any_element()
                             },
-                            cx,
-                        ))
-                        .child(caption(hint, cx))
-                        .when_some(file_name.clone(), |view, name| {
-                            view.child(
-                                if let Some(document) =
-                                    draft.editing.as_ref().filter(|_| !replacement)
-                                {
-                                    self.file_card(
-                                        format!("numbered-file-{}", document.id),
-                                        name,
-                                        None,
-                                        self.numbered_file_source(document),
-                                        FileTarget::Numbered(document.id),
-                                        cx,
-                                    )
-                                    .into_any_element()
-                                } else {
-                                    div().min_w_0().child(name).into_any_element()
-                                },
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Button::new("numbered-file")
+                                    .outline()
+                                    .icon(IconName::Paperclip)
+                                    .label(if file_name.is_some() {
+                                        "Chọn tệp thay thế…"
+                                    } else {
+                                        "Chọn tệp…"
+                                    })
+                                    .track_focus(&draft.file_focus)
+                                    .disabled(draft.busy)
+                                    .loading(draft.choosing_file)
+                                    .on_click(cx.listener(|shell, _, window, cx| {
+                                        shell.choose_numbered_file(window, cx)
+                                    })),
                             )
-                        })
-                        .child(
-                            h_flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    Button::new("numbered-file")
+                            .when(replacement, |row| {
+                                row.child(
+                                    Button::new("remove-numbered-file")
                                         .outline()
-                                        .icon(IconName::Paperclip)
-                                        .label(if file_name.is_some() {
-                                            "Chọn tệp thay thế…"
-                                        } else {
-                                            "Chọn tệp…"
-                                        })
-                                        .track_focus(&draft.file_focus)
+                                        .label("Bỏ tệp đã chọn")
                                         .disabled(draft.busy)
-                                        .loading(draft.choosing_file)
-                                        .on_click(cx.listener(|shell, _, window, cx| {
-                                            shell.choose_numbered_file(window, cx)
+                                        .on_click(cx.listener(|shell, _, _, cx| {
+                                            if let Some(draft) = &mut shell.numbering {
+                                                draft.file = None;
+                                                draft
+                                                    .errors
+                                                    .retain(|error| error.field != "attachment");
+                                            }
+                                            cx.notify();
                                         })),
                                 )
-                                .when(replacement, |row| {
-                                    row.child(
-                                        Button::new("remove-numbered-file")
-                                            .outline()
-                                            .label("Bỏ tệp đã chọn")
-                                            .disabled(draft.busy)
-                                            .on_click(cx.listener(|shell, _, _, cx| {
-                                                if let Some(draft) = &mut shell.numbering {
-                                                    draft.file = None;
-                                                    draft.errors.retain(|error| {
-                                                        error.field != "attachment"
-                                                    });
-                                                }
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        )
-                        .when_some(
-                            draft
-                                .errors
-                                .iter()
-                                .find(|error| error.field == "attachment"),
-                            |view, error| {
-                                view.child(div().text_color(cx.theme().danger).child(error.message))
-                            },
-                        ),
-                ),
+                            }),
+                    )
+                    .when_some(
+                        draft
+                            .errors
+                            .iter()
+                            .find(|error| error.field == "attachment"),
+                        |view, error| {
+                            view.child(div().text_color(cx.theme().danger).child(error.message))
+                        },
+                    ),
+            ),
         )
     }
 
@@ -1228,11 +1224,6 @@ impl Shell {
         );
         validation.require("date", issue_date.is_some(), "Chọn ngày ban hành.");
         validation.require("summary", !summary.is_empty(), "Nhập trích yếu văn bản.");
-        validation.require(
-            "attachment",
-            editing.is_some() || draft.file.is_some(),
-            "Chọn tệp văn bản.",
-        );
         draft.errors = validation.finish(()).err().unwrap_or_default();
         if let Some(path) = &draft.file
             && let Some(message) = file_error(path, editing.is_some())
@@ -1307,13 +1298,18 @@ impl Shell {
                 if is_editing {
                     store.update_numbered_document(&document, file.as_deref())?;
                 } else {
-                    let file = file.as_deref().expect("validated file");
                     if quick_case {
-                        store.save_numbered_document_with_case(
-                            document, file, &case_name, subject, &ledger,
-                        )?;
+                        if let Some(file) = file.as_deref() {
+                            store.save_numbered_document_with_case(
+                                document, file, &case_name, subject, &ledger,
+                            )?;
+                        } else {
+                            store.save_numbered_document_with_case_optional(
+                                document, None, &case_name, subject, &ledger,
+                            )?;
+                        }
                     } else {
-                        store.save_numbered_document(document, file)?;
+                        store.save_numbered_document_optional(document, file.as_deref())?;
                     }
                 }
                 Ok::<_, crate::store::StoreError>((

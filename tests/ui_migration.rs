@@ -882,16 +882,28 @@ fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut Te
     .unwrap();
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
-        drop_file(window, &file, cx);
         window.click("issue-numbered-document", cx);
     })
     .unwrap();
     cx.run_until_parked();
     let documents = store.numbered_documents().unwrap();
     assert_eq!(documents.len(), 2);
-    assert!(documents.iter().any(|document| document.book_id
-        == so_xu_phat::domain::DEFAULT_DOCUMENT_BOOK_ID
-        && document.number == 1));
+    let without_file = documents
+        .iter()
+        .find(|document| document.book_id == so_xu_phat::domain::DEFAULT_DOCUMENT_BOOK_ID)
+        .unwrap();
+    assert_eq!(without_file.number, 1);
+    assert_eq!(without_file.attachment_id, None);
+    assert!(without_file.file_name.is_empty());
+    assert!(without_file.relative_path.is_empty());
+    let ledger = store.load().unwrap();
+    assert!(
+        ledger
+            .case(without_file.case_id)
+            .unwrap()
+            .attachments
+            .is_empty()
+    );
 
     visual.simulate_resize(size(px(320.0), px(240.0)));
     cx.update_window(handle.into(), |_, window, cx| {

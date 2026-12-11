@@ -91,13 +91,16 @@ fn process(store: &LocalStore, input: &WorkbookInput) -> Vec<ImportedRow> {
 fn excel_import_templates_use_current_schema_and_have_no_data() {
     for kind in ImportKind::ALL {
         let expected = schema::sheets(kind);
-        let mut shipped: Xlsx<_> =
-            open_workbook_from_rs(std::io::Cursor::new(kind.template_bytes())).unwrap();
-        let generated: Xlsx<_> =
-            open_workbook_from_rs(std::io::Cursor::new(template(kind).unwrap())).unwrap();
-        assert_eq!(shipped.sheet_names(), generated.sheet_names());
+        let bytes = template(kind).unwrap();
+        let mut generated: Xlsx<_> = open_workbook_from_rs(std::io::Cursor::new(&bytes)).unwrap();
+        let sheet_names: Vec<_> = expected
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(std::iter::once("Hướng dẫn"))
+            .collect();
+        assert_eq!(generated.sheet_names(), sheet_names);
         for (name, columns) in expected {
-            let sheet = shipped.worksheet_range(name).unwrap();
+            let sheet = generated.worksheet_range(name).unwrap();
             assert_eq!(sheet.height(), 1);
             assert_eq!(sheet.width(), columns.len());
             for (position, column) in columns.iter().enumerate() {
@@ -106,7 +109,7 @@ fn excel_import_templates_use_current_schema_and_have_no_data() {
         }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(kind.filename());
-        std::fs::write(&path, kind.template_bytes()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         assert!(read_workbook(path, kind).unwrap_err().contains("dòng 2"));
     }
 }
