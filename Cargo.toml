@@ -19,6 +19,12 @@ tempfile = "3"
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
+quick-xml = "=0.41.0"
+regex = "=1.13.2"
+pdfium-render = "=0.9.4"
+zip = { version = "=7.4.0", default-features = false, features = ["deflate"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+tiff = "=0.11.3"
 
 [build-dependencies]
 embed-resource = "=3.0.12"

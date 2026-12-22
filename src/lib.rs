@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod demo;
+mod document_import;
 pub mod domain;
 pub mod excel_import;
 pub mod shell;

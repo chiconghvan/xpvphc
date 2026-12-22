@@ -1,3 +1,5 @@
+mod import;
+
 use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec, Fields, Kind};
 use super::navigation::{CaseTab, Child, Page};
@@ -32,6 +34,7 @@ use gpui_kit::{
     InputEvent as PlatformInputEvent, Pixels, SharedString, Subscription, TestSupportExt, Window,
     div, rems,
 };
+use import::AttachmentImport;
 use std::path::{Path, PathBuf};
 
 const COLUMNS: &[Header] = &[
@@ -134,12 +137,14 @@ pub(super) struct NumberingDraft {
     book: Entity<SelectState<BookSelect>>,
     suggested_book_id: Id,
     _book_subscription: Subscription,
+    _import_subscriptions: Vec<Subscription>,
     case: Entity<SelectState<SearchableVec<CasePickerOption>>>,
     pub(super) case_subject: Entity<SelectState<SearchableVec<SubjectPickerOption>>>,
     quick_case: bool,
     fields: Fields,
     errors: Vec<FieldError>,
     file: Option<PathBuf>,
+    attachment_import: AttachmentImport,
     choosing_file: bool,
     pub(super) busy: bool,
     file_focus: FocusHandle,
@@ -749,20 +754,39 @@ impl Shell {
                 }
             },
         );
+        let case = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(case_picker_options(&self.ledger)),
+                None,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        let kind = fields.select("numbering-kind");
+        let import_subscriptions = vec![
+            cx.subscribe_in(
+                &kind,
+                window,
+                |shell, _, _: &SelectEvent<Vec<SharedString>>, window, cx| {
+                    shell.numbering_import_scope_changed(window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &case,
+                window,
+                |shell, _, _: &SelectEvent<SearchableVec<CasePickerOption>>, window, cx| {
+                    shell.numbering_import_scope_changed(window, cx);
+                },
+            ),
+        ];
         self.numbering = Some(NumberingDraft {
             id: Id::new_v4(),
             book,
             suggested_book_id: book_id,
             _book_subscription: book_subscription,
-            case: cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(case_picker_options(&self.ledger)),
-                    None,
-                    window,
-                    cx,
-                )
-                .searchable(true)
-            }),
+            _import_subscriptions: import_subscriptions,
+            case,
             case_subject: cx.new(|cx| {
                 SelectState::new(
                     SearchableVec::new(subject_picker_options(&self.ledger)),
@@ -776,6 +800,7 @@ impl Shell {
             fields,
             errors: Vec::new(),
             file: None,
+            attachment_import: AttachmentImport::default(),
             choosing_file: false,
             busy: false,
             file_focus: cx.focus_handle().tab_stop(true),
@@ -948,10 +973,11 @@ impl Shell {
                         .checked(draft.quick_case)
                         .label("Tạo nhanh vụ việc mới")
                         .disabled(draft.busy)
-                        .on_click(cx.listener(|shell, checked: &bool, _, cx| {
+                        .on_click(cx.listener(|shell, checked: &bool, window, cx| {
                             if let Some(draft) = &mut shell.numbering {
                                 draft.quick_case = *checked;
                             }
+                            shell.numbering_import_scope_changed(window, cx);
                             cx.notify();
                         })),
                 )
@@ -971,7 +997,12 @@ impl Shell {
             } else {
                 "Cấp số"
             })
-            .disabled(draft.choosing_file || draft.busy || self.deleting_file.is_some())
+            .disabled(
+                draft.choosing_file
+                    || draft.busy
+                    || draft.attachment_import.is_reading()
+                    || self.deleting_file.is_some(),
+            )
             .loading(draft.busy)
             .on_click(
                 cx.listener(|shell, _, window, cx| shell.issue_numbered_document(window, cx)),
@@ -1019,8 +1050,8 @@ impl Shell {
                             window.dispatch_event(drag.event.clone().to_platform_input(), cx);
                         }
                     })
-                    .on_drop(cx.listener(|shell, paths: &ExternalPaths, _, cx| {
-                        shell.accept_numbered_file(paths.paths(), cx)
+                    .on_drop(cx.listener(|shell, paths: &ExternalPaths, window, cx| {
+                        shell.accept_numbered_file(paths.paths(), window, cx)
                     }))
                     .child(caption(
                         if file_name.is_some() {
@@ -1080,6 +1111,7 @@ impl Shell {
                                         .on_click(cx.listener(|shell, _, _, cx| {
                                             if let Some(draft) = &mut shell.numbering {
                                                 draft.file = None;
+                                                draft.attachment_import.reset();
                                                 draft
                                                     .errors
                                                     .retain(|error| error.field != "attachment");
@@ -1089,6 +1121,7 @@ impl Shell {
                                 )
                             }),
                     )
+                    .child(self.numbered_import_status(draft, cx))
                     .when_some(
                         draft
                             .errors
@@ -1102,7 +1135,12 @@ impl Shell {
         )
     }
 
-    fn accept_numbered_file(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    fn accept_numbered_file(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(draft) = &mut self.numbering else {
             return;
         };
@@ -1110,21 +1148,22 @@ impl Shell {
             return;
         }
         draft.errors.retain(|error| error.field != "attachment");
-        let error = match paths {
+        let result = match paths {
             [path] => match file_error(path, draft.editing.is_some()) {
-                None => {
-                    draft.file = Some(path.clone());
-                    None
-                }
-                error => error,
+                None => Ok(path),
+                Some(error) => Err(error),
             },
-            _ => Some("Chọn một tệp văn bản mỗi lần."),
+            _ => Err("Chọn một tệp văn bản mỗi lần."),
         };
-        if let Some(message) = error {
-            draft.errors.push(FieldError {
+        match result {
+            Ok(path) => {
+                draft.file = Some(path.clone());
+                self.start_numbered_import(window, cx);
+            }
+            Err(message) => draft.errors.push(FieldError {
                 field: "attachment",
                 message,
-            });
+            }),
         }
         cx.notify();
     }
@@ -1143,7 +1182,7 @@ impl Shell {
         });
         cx.spawn_in(window, async move |owner, cx| {
             let result = prompt.await;
-            let _ = owner.update_in(cx, |shell, _, cx| {
+            let _ = owner.update_in(cx, |shell, window, cx| {
                 let Some(draft) = shell
                     .numbering
                     .as_mut()
@@ -1153,7 +1192,7 @@ impl Shell {
                 };
                 draft.choosing_file = false;
                 match result {
-                    Ok(Ok(Some(paths))) => shell.accept_numbered_file(&paths, cx),
+                    Ok(Ok(Some(paths))) => shell.accept_numbered_file(&paths, window, cx),
                     Ok(Ok(None)) => {}
                     _ => {
                         draft.errors.retain(|error| error.field != "attachment");
@@ -1174,7 +1213,11 @@ impl Shell {
         let (Some(store), Some(draft)) = (self.local_store.clone(), &mut self.numbering) else {
             return;
         };
-        if draft.choosing_file || draft.busy || self.deleting_file.is_some() {
+        if draft.choosing_file
+            || draft.busy
+            || draft.attachment_import.is_reading()
+            || self.deleting_file.is_some()
+        {
             return;
         }
         self.banner = None;
@@ -1284,6 +1327,7 @@ impl Shell {
         };
         let ledger = self.ledger.clone();
         let file = draft.file.clone();
+        let approved = draft.approved_import(cx).cloned();
         let numbered = document.display_number();
         let book_label = self
             .numbered_documents
@@ -1293,10 +1337,18 @@ impl Shell {
             .map(document_book_label)
             .unwrap_or_default();
         draft.busy = true;
+        let recovery_store = store.clone();
         self.run_job(
             move || {
                 if is_editing {
                     store.update_numbered_document(&document, file.as_deref())?;
+                } else if let (Some(approved), Some(file)) = (approved.as_ref(), file.as_deref()) {
+                    store.issue_document_with_import(
+                        document,
+                        file,
+                        quick_case.then_some((case_name.as_str(), subject, &ledger)),
+                        approved,
+                    )?;
                 } else {
                     if quick_case {
                         if let Some(file) = file.as_deref() {
@@ -1354,7 +1406,34 @@ impl Shell {
                             shell.show_error(error.to_string(), window, cx);
                         }
                     }
-                    Err(error) => shell.show_error(error.to_string(), window, cx),
+                    Err(error) => {
+                        if let Some(draft) = &mut shell.numbering {
+                            use crate::store::StoreError;
+                            match error {
+                                StoreError::ImportSourceChanged => {
+                                    draft.attachment_import.source_changed()
+                                }
+                                StoreError::ImportConflict(_) => {
+                                    draft.attachment_import.mark_for_review()
+                                }
+                                _ => {}
+                            }
+                        }
+                        if matches!(error, crate::store::StoreError::ImportConflict(_)) {
+                            shell.run_job(
+                                move || recovery_store.load(),
+                                |shell, result, _, cx| {
+                                    if let Ok(ledger) = result {
+                                        shell.ledger = ledger;
+                                        shell.refresh_lookups(cx);
+                                    }
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        shell.show_error(error.to_string(), window, cx)
+                    }
                 }
             },
             window,

@@ -13,6 +13,7 @@ bundle="dist/Sổ xử phạt.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$binary" "$bundle/Contents/MacOS/so-xu-phat"
 cp assets/legal-case.icns "$bundle/Contents/Resources/legal-case.icns"
+python3 scripts/stage-document-readers.py "$bundle/Contents/Resources/ocr"
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

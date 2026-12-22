@@ -1,3 +1,6 @@
+use crate::document_import::{
+    ApprovedImport, ApprovedParty, apply_case_fields, profile_identities,
+};
 use crate::domain::{
     Attachment, Case, DEFAULT_DOCUMENT_BOOK_ID, DocumentBook, FieldError, Id, Ledger,
     NumberedDocument, NumberedDocumentKind, Subject, SubjectSnapshot, validate_case,
@@ -8,7 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -52,6 +55,10 @@ pub enum StoreError {
     InvalidDocument,
     #[error("Chọn loại văn bản.")]
     MissingDocumentKind,
+    #[error("Tệp đã thay đổi kể từ khi đọc. Hãy chọn lại tệp để duyệt thông tin.")]
+    ImportSourceChanged,
+    #[error("{0}")]
+    ImportConflict(&'static str),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -788,7 +795,7 @@ impl LocalStore {
         document: NumberedDocument,
         source: &Path,
     ) -> Result<NumberedDocument> {
-        self.issue_document(document, Some(source), None)
+        self.issue_document(document, Some(source), None, None)
     }
 
     pub(crate) fn save_numbered_document_optional(
@@ -796,7 +803,7 @@ impl LocalStore {
         document: NumberedDocument,
         source: Option<&Path>,
     ) -> Result<NumberedDocument> {
-        self.issue_document(document, source, None)
+        self.issue_document(document, source, None, None)
     }
 
     pub(crate) fn save_numbered_document_with_case(
@@ -807,7 +814,12 @@ impl LocalStore {
         subject_id: Option<Id>,
         ledger: &Ledger,
     ) -> Result<NumberedDocument> {
-        self.issue_document(document, Some(source), Some((name, subject_id, ledger)))
+        self.issue_document(
+            document,
+            Some(source),
+            Some((name, subject_id, ledger)),
+            None,
+        )
     }
 
     pub(crate) fn save_numbered_document_with_case_optional(
@@ -818,7 +830,17 @@ impl LocalStore {
         subject_id: Option<Id>,
         ledger: &Ledger,
     ) -> Result<NumberedDocument> {
-        self.issue_document(document, source, Some((name, subject_id, ledger)))
+        self.issue_document(document, source, Some((name, subject_id, ledger)), None)
+    }
+
+    pub(crate) fn issue_document_with_import(
+        &self,
+        document: NumberedDocument,
+        source: &Path,
+        new_case: Option<(&str, Option<Id>, &Ledger)>,
+        approved: &ApprovedImport,
+    ) -> Result<NumberedDocument> {
+        self.issue_document(document, Some(source), new_case, Some(approved))
     }
 
     fn issue_document(
@@ -826,6 +848,7 @@ impl LocalStore {
         mut document: NumberedDocument,
         source: Option<&Path>,
         new_case: Option<(&str, Option<Id>, &Ledger)>,
+        approved: Option<&ApprovedImport>,
     ) -> Result<NumberedDocument> {
         let kind = document.kind.ok_or(StoreError::MissingDocumentKind)?;
         if document.number == 0
@@ -837,8 +860,12 @@ impl LocalStore {
             return Err(StoreError::InvalidDocument);
         }
         let attachment = if let Some(source) = source {
-            let bytes = fs::read(source)?;
-            if bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
+            const MAX_SIZE: u64 = 32 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            fs::File::open(source)?
+                .take(MAX_SIZE + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.is_empty() || bytes.len() as u64 > MAX_SIZE {
                 return Err(StoreError::AttachmentSize);
             }
             let extension = source
@@ -857,6 +884,19 @@ impl LocalStore {
         } else {
             None
         };
+        if let Some(approved) = approved {
+            if approved.kind != kind {
+                return Err(StoreError::ImportConflict(
+                    "Loại văn bản đã thay đổi. Hãy duyệt lại thông tin.",
+                ));
+            }
+            if attachment
+                .as_ref()
+                .is_none_or(|(_, bytes, _)| bytes.as_slice() != approved.source.as_ref())
+            {
+                return Err(StoreError::ImportSourceChanged);
+            }
+        }
         let suffix = document
             .suffix
             .map(|value| value.to_ascii_lowercase().to_string())
@@ -868,6 +908,13 @@ impl LocalStore {
             return Err(StoreError::DuplicateDocumentNumber);
         }
         if let Some((name, subject_id, ledger)) = new_case {
+            let current = approved.map(|_| load_ledger(&tx)).transpose()?;
+            let ledger = current.as_ref().unwrap_or(ledger);
+            if approved.is_some() && subject_id.is_some_and(|id| ledger.subject(id).is_none()) {
+                return Err(StoreError::ImportConflict(
+                    "Đối tượng đã chọn không còn trong sổ.",
+                ));
+            }
             document.case_id = Self::insert_incomplete_case(&tx, name, subject_id, ledger)?.id;
         }
         let case_code: String = tx
@@ -907,6 +954,9 @@ impl LocalStore {
             return Err(StoreError::NotFound);
         }
 
+        if let Some(approved) = approved {
+            apply_numbering_import(&tx, &mut case, approved)?;
+        }
         let numbered_at = crate::now_in_vietnam();
         let attachment_id = attachment.as_ref().map(|_| Id::new_v4());
         document.attachment_id = attachment_id;
@@ -1294,6 +1344,61 @@ fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
             fs::copy(entry.path(), target)?;
         }
     }
+    Ok(())
+}
+
+fn apply_numbering_import(
+    db: &Connection,
+    case: &mut Case,
+    approved: &ApprovedImport,
+) -> Result<()> {
+    apply_case_fields(case, &approved.case_fields, approved.kind)
+        .map_err(StoreError::ImportConflict)?;
+    let mut ledger = load_ledger(db)?;
+    let mut codes: HashSet<_> = ledger
+        .subjects
+        .iter()
+        .map(|subject| subject.code.clone())
+        .collect();
+    for party in &approved.parties {
+        let snapshot = match party {
+            ApprovedParty::Existing(id, identity) => {
+                let subject = ledger
+                    .subject(*id)
+                    .filter(|subject| identity.matches(subject))
+                    .ok_or(StoreError::ImportConflict(
+                        "Định danh đối tượng đã thay đổi. Hãy duyệt lại thông tin.",
+                    ))?;
+                SubjectSnapshot::from(subject)
+            }
+            ApprovedParty::New(profile) => {
+                let identities = profile_identities(profile);
+                if ledger
+                    .subjects
+                    .iter()
+                    .any(|subject| identities.iter().any(|id| id.matches(subject)))
+                {
+                    return Err(StoreError::ImportConflict(
+                        "Đã có hồ sơ trùng định danh. Hãy duyệt lại để liên kết đối tượng.",
+                    ));
+                }
+                let subject = Subject {
+                    id: Id::new_v4(),
+                    code: next_unique_code("DT", &mut codes),
+                    profile: profile.clone(),
+                };
+                validate_subject(&subject).map_err(StoreError::Invalid)?;
+                insert_subject(db, &subject, false)?;
+                let snapshot = SubjectSnapshot::from(&subject);
+                ledger.subjects.push(subject);
+                snapshot
+            }
+        };
+        if !case.parties.iter().any(|party| party.id == snapshot.id) {
+            case.parties.push(snapshot);
+        }
+    }
+    validate_case(case, &ledger).map_err(StoreError::Invalid)?;
     Ok(())
 }
 
@@ -1847,6 +1952,138 @@ mod tests {
         ));
 
         assert!(store.save_subject(duplicate).is_ok());
+    }
+
+    #[test]
+    fn numbering_import_rolls_back_conflicts_and_publishes_approved_data_together() {
+        use crate::document_import::{ApprovedImport, ApprovedParty, Key, PartyIdentity};
+        use crate::domain::{Organization, SubjectProfile};
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let source = directory.path().join("bien-ban.docx");
+        fs::write(&source, b"reviewed content").unwrap();
+        let ledger = store.load().unwrap();
+        let case = store
+            .create_incomplete_case("Vụ việc đang có", None, &ledger)
+            .unwrap();
+        let book = store.create_document_book("Sổ thử nghiệm").unwrap();
+        let kind = NumberedDocumentKind::ViolationMinutes;
+        let document = NumberedDocument {
+            id: Id::new_v4(),
+            book_id: book.id,
+            case_id: case.id,
+            number: 1,
+            suffix: None,
+            issue_date: NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+            kind: Some(kind),
+            numbered_at: None,
+            attachment_id: None,
+            summary: "Trích yếu".into(),
+            notes: String::new(),
+            file_name: String::new(),
+            relative_path: String::new(),
+        };
+        let approved = ApprovedImport {
+            source: std::sync::Arc::from(b"reviewed content".as_slice()),
+            kind,
+            parties: vec![ApprovedParty::New(SubjectProfile::Organization(Box::new(
+                Organization {
+                    name: "Doanh nghiệp mẫu".into(),
+                    enterprise_number: "0123456789".into(),
+                    ..Organization::default()
+                },
+            )))],
+            case_fields: [(Key::Behavior, "Nội dung đã duyệt".into())].into(),
+        };
+
+        fs::write(&source, b"new content").unwrap();
+        assert!(matches!(
+            store.issue_document_with_import(document.clone(), &source, None, &approved),
+            Err(StoreError::ImportSourceChanged)
+        ));
+        fs::write(&source, b"reviewed content").unwrap();
+
+        let mut changed = case.clone();
+        changed.behavior = "Dữ liệu đang có".into();
+        changed.minutes = Some(crate::domain::Minutes {
+            id: Id::new_v4(),
+            number: "Số đã ghi trong hồ sơ".into(),
+            date: NaiveDate::from_ymd_opt(2026, 12, 8),
+            maker: String::new(),
+            location: String::new(),
+            violation_location: String::new(),
+        });
+        store.save_case(changed.clone(), &ledger).unwrap();
+        assert!(matches!(
+            store.issue_document_with_import(document.clone(), &source, None, &approved),
+            Err(StoreError::ImportConflict(_))
+        ));
+        let after_conflict = store.load().unwrap();
+        assert_eq!(after_conflict.case(case.id), Some(&changed));
+        assert!(after_conflict.subjects.is_empty());
+        assert!(store.numbered_documents().unwrap().is_empty());
+
+        let mut approved = approved;
+        approved.case_fields = [(Key::Maker, "Người lập đã duyệt".into())].into();
+        let case_directory = directory.path().join("vu-viec").join(&case.code);
+        fs::create_dir_all(case_directory.parent().unwrap()).unwrap();
+        fs::write(&case_directory, b"blocks publication").unwrap();
+        assert!(matches!(
+            store.issue_document_with_import(document.clone(), &source, None, &approved),
+            Err(StoreError::Io(_))
+        ));
+        let after_io_error = store.load().unwrap();
+        assert_eq!(after_io_error.case(case.id), Some(&changed));
+        assert!(after_io_error.subjects.is_empty());
+        assert!(store.numbered_documents().unwrap().is_empty());
+        fs::remove_file(case_directory).unwrap();
+
+        let issued = store
+            .issue_document_with_import(document.clone(), &source, None, &approved)
+            .unwrap();
+        let saved = store.load().unwrap();
+        let saved_case = saved.case(case.id).unwrap();
+        assert_eq!(saved_case.behavior, "Dữ liệu đang có");
+        let minutes = saved_case.minutes.as_ref().unwrap();
+        assert_eq!(minutes.maker, "Người lập đã duyệt");
+        assert_eq!(minutes.number, "Số đã ghi trong hồ sơ");
+        assert_eq!(minutes.date, changed.minutes.as_ref().unwrap().date);
+        assert_eq!(issued.number, 1);
+        assert_eq!(issued.issue_date, document.issue_date);
+        assert_eq!(saved_case.parties[0].id, saved.subjects[0].id);
+        assert_eq!(
+            fs::read(directory.path().join(&issued.relative_path)).unwrap(),
+            b"reviewed content"
+        );
+
+        assert!(matches!(
+            store.issue_document_with_import(
+                document.clone(),
+                &source,
+                Some(("Vụ việc mới", None, &saved)),
+                &approved
+            ),
+            Err(StoreError::DuplicateDocumentNumber)
+        ));
+        assert_eq!(store.load().unwrap().cases.len(), 1);
+
+        let next = NumberedDocument {
+            id: Id::new_v4(),
+            number: 2,
+            ..document
+        };
+        approved.case_fields.clear();
+        approved.parties = vec![ApprovedParty::Existing(
+            saved.subjects[0].id,
+            PartyIdentity::Enterprise("0123456789".into()),
+        )];
+        store
+            .issue_document_with_import(next, &source, None, &approved)
+            .unwrap();
+        let saved = store.load().unwrap();
+        assert_eq!(saved.subjects.len(), 1);
+        assert_eq!(saved.case(case.id).unwrap().parties.len(), 1);
     }
 
     #[test]

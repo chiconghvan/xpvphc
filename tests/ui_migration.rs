@@ -1324,3 +1324,141 @@ fn excel_import_renders_review_and_writes_only_after_confirmation(cx: &mut TestA
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn numbering_reviews_docx_before_creating_the_subject_and_case(cx: &mut TestAppContext) {
+    use gpui_kit::{ElementId, ExternalPaths, FileDropEvent, InputEvent};
+    use so_xu_phat::{
+        domain::NumberedDocumentKind, shell::settings::AppSettings, store::LocalStore,
+    };
+    use std::io::Write;
+
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("biên bản thử.docx");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    let paragraphs = [
+        "Số: 20/BB-VPHC",
+        "BIÊN BẢN VI PHẠM HÀNH CHÍNH",
+        "Hôm nay, ngày 10 tháng 10 năm 2025 tại địa điểm lập",
+        "Tiến hành lập biên bản vi phạm hành chính đối với tổ chức có tên sau đây:",
+        "Mã số doanh nghiệp: 0123456789",
+        "Đã có các hành vi vi phạm hành chính: Hành vi đã duyệt",
+    ];
+    write!(zip, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#).unwrap();
+    for paragraph in paragraphs {
+        write!(zip, "<w:p><w:r><w:t>{paragraph}</w:t></w:r></w:p>").unwrap();
+    }
+    write!(zip, "</w:body></w:document>").unwrap();
+    zip.finish().unwrap();
+
+    let store = LocalStore::open(directory.path()).unwrap();
+    let settings = AppSettings {
+        storage_directory: directory.path().to_owned(),
+        active_database_file: Some(store.path().to_owned()),
+        ..AppSettings::default()
+    };
+    cx.update(so_xu_phat::init);
+    let handle = cx.open_window(size(px(1360.), px(900.)), |window, cx| {
+        Root::new(
+            so_xu_phat::build_view_with_store(
+                store.load().unwrap(),
+                store.clone(),
+                settings,
+                window,
+                cx,
+            ),
+            window,
+            cx,
+        )
+    });
+    VisualTestContext::from_window(handle.into(), cx).simulate_accessibility_activation();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let item = window
+            .within("sidebar")
+            .find_by_label(Page::NumberedDocuments.label());
+        let row = item.path()[item.path().len() - 2].clone();
+        window.within(row).click("sidebar-item", cx);
+        window.click("new-numbered-document", cx);
+        window.click_at("quick-create-case", point(px(10.), px(10.)), cx);
+        window.click("case-name", cx);
+        window.input("Vụ việc có biên bản", cx);
+        window.click("summary", cx);
+        window.input("Biên bản đã duyệt", cx);
+        let position = window.find("numbering-file-drop").bounds().center();
+        window.dispatch_event(
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(std::iter::once(file).collect()),
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        window.dispatch_event(FileDropEvent::Pending { position }.to_platform_input(), cx);
+        window.render_frame(cx);
+        window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+        window.dispatch_event(FileDropEvent::Ended.to_platform_input(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        assert!(window.find("approve-numbered-import").visible());
+        assert!(store.load().unwrap().cases.is_empty());
+        let organization = ElementId::NamedChild(
+            std::sync::Arc::new(ElementId::from("import-0-Some(0)-0")),
+            "value".into(),
+        );
+        window.click(organization, cx);
+        window.input("Công ty Mẫu", cx);
+        window.click(("import-select-party-fields", 0usize), cx);
+        window.press("escape", cx);
+        assert!(!window.has_active_dialog(cx));
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("review-numbered-file", cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("approve-numbered-import", cx);
+        assert_eq!(window.find("numbering-kind").value(), Some("BB VPHC"));
+        assert!(store.load().unwrap().subjects.is_empty());
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let issued = store.numbered_documents().unwrap().remove(0);
+    assert_eq!(issued.kind, Some(NumberedDocumentKind::ViolationMinutes));
+    assert_eq!(issued.number, 1);
+    let ledger = store.load().unwrap();
+    let case = ledger.case(issued.case_id).unwrap();
+    assert_eq!(case.behavior, "Hành vi đã duyệt");
+    assert!(case.minutes.is_none());
+    assert_eq!(
+        ledger.subject(case.parties[0].id).unwrap().name(),
+        "Công ty Mẫu"
+    );
+}

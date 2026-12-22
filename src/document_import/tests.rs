@@ -1,0 +1,353 @@
+use super::*;
+use std::{fs::File, io::Write, path::Path};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn docx(path: &Path, paragraphs: &[&str]) {
+    let mut zip = ZipWriter::new(File::create(path).unwrap());
+    zip.start_file("word/document.xml", SimpleFileOptions::default())
+        .unwrap();
+    write!(zip, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#).unwrap();
+    for paragraph in paragraphs {
+        write!(zip, "<w:p><w:r><w:t>{paragraph}</w:t></w:r></w:p>").unwrap();
+    }
+    write!(zip, "</w:body></w:document>").unwrap();
+    zip.finish().unwrap();
+}
+
+#[test]
+fn docx_import_preserves_roles_and_requires_valid_identifiers() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("biên bản.docx");
+    docx(
+        &path,
+        &[
+            "Số: 9/BB-VPHC",
+            "BIÊN BẢN VI PHẠM HÀNH CHÍNH",
+            "Hôm nay, ngày 22 tháng 12 năm 2026 tại trụ sở",
+            "Chúng tôi gồm:",
+            "1. Người có thẩm quyền lập biên bản:",
+            "Họ và tên: Người Lập",
+            "2. Người chứng kiến:",
+            "Họ và tên: Người chứng kiến",
+            "Tiến hành lập biên bản vi phạm hành chính đối với cá nhân có tên sau đây:",
+            "Họ và tên: Cá nhân Mẫu; Ngày sinh: 12/03/1990; Số định danh cá nhânCMND/Hộ chiếu: 012345678901",
+            "Nơi ở hiện tại: Đường A &amp; Đường B",
+            "Đã có các hành vi vi phạm hành chính: Hành vi thử nghiệm",
+            "Địa điểm xảy ra vi phạm: Cửa hàng thử nghiệm",
+        ],
+    );
+    let file = ReadJob::new().read(&path).unwrap();
+    let detected = file.documents(None);
+    assert_eq!(detected.len(), 1);
+    let document = &detected[0];
+    assert_eq!(document.kind, NumberedDocumentKind::ViolationMinutes);
+    assert_eq!(document.parties.len(), 1);
+    let values = |fields: &[Candidate]| {
+        fields
+            .iter()
+            .map(|field| (field.key, field.value.clone()))
+            .collect::<Values>()
+    };
+    let fields = values(&document.parties[0]);
+    let SubjectProfile::Individual(person) = subject_profile(&fields).unwrap() else {
+        panic!()
+    };
+    assert_eq!(person.name, "Cá nhân Mẫu");
+    assert_eq!(person.birth_date, NaiveDate::from_ymd_opt(1990, 3, 12));
+    assert_eq!(person.residential_address, "Đường A & Đường B");
+    let case = values(&document.case_fields);
+    assert_eq!(case.get(&Key::Maker).unwrap(), "Người Lập");
+    assert_eq!(case.len(), 4);
+}
+
+#[test]
+fn document_number_date_and_agency_do_not_trigger_an_import() {
+    let lines = [
+        (1, "ỦY BAN NHÂN DÂN XÃ MẪU"),
+        (1, "Số: 991/BB-VPHC"),
+        (1, "BIÊN BẢN VI PHẠM HÀNH CHÍNH"),
+        (1, "Ngày lập biên bản: 22/12/2026"),
+        (2, "Cơ quan ban hành: Cơ quan Mẫu"),
+        (2, "Số: 992/QĐ-XPHC"),
+        (2, "Ngày ban hành: 24/12/2026"),
+        (2, "QUYẾT ĐỊNH XỬ PHẠT VI PHẠM HÀNH CHÍNH"),
+    ]
+    .map(|(page, text)| extract::Line {
+        page,
+        text: text.into(),
+        source: format!("Trang {page}"),
+        ocr: true,
+    });
+    assert!(extract::detect(&lines, None, true).is_empty());
+    assert!(extract::detect(&lines, Some(NumberedDocumentKind::ViolationMinutes), true).is_empty());
+}
+
+#[test]
+fn mixed_document_uses_distinct_page_ranges() {
+    let lines = [
+        (1, "Số: 10/BB-VPHC"),
+        (1, "Biên bản vi phạm hành chính"),
+        (1, "Hành vi vi phạm: Hành vi của biên bản"),
+        (2, "Số: 22/QĐ-XPHC"),
+        (2, "QUYẾT ĐỊNH XỬ PHẠT VI PHẠM HÀNH CHÍNH"),
+        (2, "QUYẾT ĐỊNH:"),
+        (
+            2,
+            "Điều 1. Xử phạt vi phạm hành chính đối với tổ chức có tên sau đây",
+        ),
+        (2, "Tên tổ chức: Công ty Mẫu"),
+        (2, "Mã số doanh nghiệp: 0123456789"),
+        (2, "Ngày cấp: 22/02/2023"),
+        (
+            3,
+            "Đã có hành vi vi phạm hành chính: Hành vi trong quyết định",
+        ),
+        (3, "Hình thức xử phạt chính: Phạt tiền."),
+        (3, "Về mức: 1.500.000 đồng"),
+    ]
+    .map(|(page, line)| extract::Line {
+        page,
+        text: line.into(),
+        source: format!("Trang {page}"),
+        ocr: false,
+    });
+    let documents = extract::detect(&lines, None, true);
+    assert_eq!(documents.len(), 2);
+    assert_eq!(documents[0].location, "Trang 1");
+    assert!(documents[0].parties.is_empty());
+    let decision = &documents[1];
+    assert_eq!(decision.location, "Trang 2–3");
+    assert!(
+        decision
+            .case_fields
+            .iter()
+            .any(|field| field.key == Key::Fine && field.value == "1500000")
+    );
+    assert_eq!(decision.parties.len(), 1);
+    assert_eq!(decision.parties[0][0].value, "Công ty Mẫu");
+    assert!(
+        !decision.parties[0]
+            .iter()
+            .any(|field| field.key == Key::IdentityIssuedOn)
+    );
+}
+
+#[test]
+fn environment_scan_keeps_label_noise_and_continuation_pages_in_context() {
+    let lines = [
+        (1, "BIÊN BẢN VI PHẠM HÀNH CHÍNH"),
+        (1, "Tiến hành lập biên bản vi phạm hành chính đối với cá nhân có tên sau đây:"),
+        (1, "<Họ và tên>x”: Bà Cá Nhân Mẫu Giới tính: Nữ"),
+        (1, "Năm sinh: 05/06/1991"),
+        (1, "Số định danh cá nhân/CMND/Hộ chiếu: 012345678901; Ngày cấp: 15/05/2020; Nơi cấp: Cơ quan Mẫu"),
+        (1, "Đã có các hành vi vi phạm hành chính: Tập kết chất thải tại khu vực A"),
+        (2, "và để chất thải ngoài khu vực được phép."),
+        (2, "2. Quy định tại: Khoản 1"),
+        (3, "BIÊN BẢN LÀM VIỆC"),
+        (3, "Hành vi vi phạm: Nội dung thuộc tài liệu khác."),
+        (4, "QUYẾT ĐỊNH"),
+        (4, "Xử phạt vi phạm hành chính trong lĩnh vực bảo vệ môi trường"),
+        (4, "Điều 1. Xử phạt vi phạm hành chính đối với cá nhân có tên sau đây:"),
+        (4, "<Họ và tên>?”: Cá Nhân Mẫu Giới tính: Nữ"),
+        (5, "Hành vi vi phạm: Hành vi ghi trong quyết định."),
+        (5, "a) Hình thức xử phạt chính: “ Phạt tiền:"),
+        (5, "Bằng số: Số tiền 3.500.000x (Ba triệu năm trăm nghìn đồng)"),
+        (5, "Hình thức xử phạt bổ sung:"),
+        (5, "Phạt tiền: 6.000.000 đồng"),
+    ].map(|(page, text)| extract::Line {
+        page, text: text.into(), source: format!("Trang {page}"), ocr: true,
+    });
+    let documents = extract::detect(&lines, None, true);
+    assert_eq!(documents.len(), 2);
+    let bb = &documents[0];
+    assert_eq!(bb.location, "Trang 1–2");
+    let person = bb.parties[0]
+        .iter()
+        .map(|field| (field.key, field.value.clone()))
+        .collect();
+    let SubjectProfile::Individual(person) = subject_profile(&person).unwrap() else {
+        panic!()
+    };
+    assert_eq!(person.name, "Cá Nhân Mẫu");
+    assert_eq!(person.gender, "Nữ");
+    assert_eq!(person.identity_number, "012345678901");
+    assert_eq!(
+        person.identity_issued_on,
+        NaiveDate::from_ymd_opt(2020, 5, 15)
+    );
+    let behavior = bb
+        .case_fields
+        .iter()
+        .find(|field| field.key == Key::Behavior)
+        .unwrap();
+    assert!(behavior.value.contains("và để chất thải"));
+    assert!(!behavior.value.contains("Nội dung thuộc tài liệu khác"));
+    assert!(behavior.source.starts_with("Trang 1 – Trang 2"));
+    let decision = &documents[1];
+    assert_eq!(decision.location, "Trang 4–5");
+    let fine = decision
+        .case_fields
+        .iter()
+        .filter(|field| field.key == Key::Fine)
+        .collect::<Vec<_>>();
+    assert_eq!(fine.len(), 1);
+    assert_eq!(fine[0].value, "3500000");
+    assert!(fine[0].uncertain);
+    assert!(fine[0].source.starts_with("Trang 5"));
+}
+
+#[test]
+fn scan_keeps_the_subject_intro_and_stops_at_a_temporary_seizure_decision() {
+    let lines = [
+        (1, "QUYẾT ĐỊNH"),
+        (1, "Xử phạt vi phạm hành chính"),
+        (
+            1,
+            "1. Xử, phát vi ¡phạm hành chính đối với bà có tên sau đây:",
+        ),
+        (1, "Họ và tên: Cá Nhân Mẫu Giới tính: Nữ"),
+        (1, "Ngày, tháng,nămsinh: 05/06/1991"),
+        (1, "Số CEC: 012345678901"),
+        (
+            1,
+            "Hành vi vi phạm: Ngày 15/10/2025, hoạt động không đúng quy định.",
+        ),
+        (2, "QUYẾT ĐỊNH"),
+        (2, "Tạm giữ tang vật, phương tiện vi phạm hành chính"),
+        (2, "1. Tạm giữ tang vật đối với bà có tên sau đây:"),
+        (2, "Họ và tên: Người trong quyết định tạm giữ"),
+        (2, "Hành vi vi phạm: Nội dung khác."),
+    ]
+    .map(|(page, text)| extract::Line {
+        page,
+        text: text.into(),
+        source: format!("Trang {page}"),
+        ocr: true,
+    });
+    let detected = extract::detect(&lines, None, true);
+    assert_eq!(detected.len(), 1);
+    let decision = &detected[0];
+    assert_eq!(decision.location, "Trang 1");
+    let fields = decision.parties[0]
+        .iter()
+        .map(|field| (field.key, field.value.clone()))
+        .collect();
+    let SubjectProfile::Individual(person) = subject_profile(&fields).unwrap() else {
+        panic!()
+    };
+    assert_eq!(person.name, "Cá Nhân Mẫu");
+    assert_eq!(person.birth_date, NaiveDate::from_ymd_opt(1991, 6, 5));
+    assert!(
+        decision
+            .case_fields
+            .iter()
+            .any(|field| field.key == Key::ViolationStart && field.value == "15/10/2025")
+    );
+    assert!(
+        extract::detect(
+            &lines[7..],
+            Some(NumberedDocumentKind::SanctionDecision),
+            true
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn empty_template_values_and_short_birth_years_do_not_create_profiles() {
+    assert!(date("1990").is_none());
+    assert!(fine("2,5").is_none());
+    assert!(fine("không quá 1000").is_none());
+    assert!(
+        subject_profile(&Values::from([
+            (Key::PersonName, "A".into()),
+            (Key::Identity, "0123".into())
+        ]))
+        .is_err()
+    );
+    let job = ReadJob::new();
+    job.cancel();
+    assert!(matches!(
+        job.read(Path::new("absent.pdf")),
+        Err(ReadError::Cancelled)
+    ));
+}
+
+#[test]
+#[ignore = "uses local sample files and the packaged native readers"]
+fn inspect_local_readers() {
+    if let Some(path) = std::env::var_os("SO_XU_PHAT_SAMPLE_EXCLUDED") {
+        let file = ReadJob::new().read(Path::new(&path)).unwrap();
+        for kind in [
+            NumberedDocumentKind::SanctionDecision,
+            NumberedDocumentKind::ViolationMinutes,
+        ] {
+            assert!(file.documents(Some(kind)).is_empty(), "{kind:?}");
+        }
+        println!("SO_XU_PHAT_SAMPLE_EXCLUDED: không có đề xuất nhập");
+    }
+    for (variable, expected, keys) in [
+        (
+            "SO_XU_PHAT_SAMPLE_DOCX",
+            Some(NumberedDocumentKind::ViolationMinutes),
+            &[Key::OrganizationName, Key::Behavior][..],
+        ),
+        ("SO_XU_PHAT_SAMPLE_PDF", None, &[][..]),
+        (
+            "SO_XU_PHAT_SAMPLE_TEXT_PDF",
+            Some(NumberedDocumentKind::ViolationMinutes),
+            &[Key::Behavior][..],
+        ),
+        (
+            "SO_XU_PHAT_SAMPLE_MINUTES",
+            Some(NumberedDocumentKind::ViolationMinutes),
+            &[Key::Identity][..],
+        ),
+        (
+            "SO_XU_PHAT_SAMPLE_DECISION",
+            Some(NumberedDocumentKind::SanctionDecision),
+            &[][..],
+        ),
+    ] {
+        let Some(path) = std::env::var_os(variable) else {
+            continue;
+        };
+        let file = ReadJob::new()
+            .read(Path::new(&path))
+            .unwrap_or_else(|error| panic!("{variable}: {error}"));
+        let documents = file.documents(expected);
+        for document in documents {
+            let case = document
+                .case_fields
+                .iter()
+                .map(|field| field.key)
+                .collect::<Vec<_>>();
+            let party = document
+                .parties
+                .iter()
+                .flatten()
+                .map(|field| field.key)
+                .collect::<Vec<_>>();
+            println!(
+                "{variable}: {:?} · {} · {case:?} {party:?}",
+                document.kind, document.location
+            );
+        }
+        assert!(
+            documents
+                .iter()
+                .any(|doc| doc.has_fields() && expected.is_none_or(|kind| doc.kind == kind)),
+            "{variable}"
+        );
+        for key in keys {
+            assert!(
+                documents.iter().any(|doc| doc
+                    .case_fields
+                    .iter()
+                    .chain(doc.parties.iter().flatten())
+                    .any(|field| field.key == *key && key.valid(&field.value))),
+                "{variable}: {key:?}"
+            );
+        }
+    }
+}
