@@ -1,4 +1,5 @@
 mod import;
+mod scan_bundle;
 
 use super::files::{FileSource, FileTarget};
 use super::forms::{FieldSpec, Fields, Kind};
@@ -144,6 +145,9 @@ pub(super) struct NumberingDraft {
     fields: Fields,
     errors: Vec<FieldError>,
     file: Option<PathBuf>,
+    prepared_file: Option<tempfile::TempPath>,
+    selected_files: Vec<PathBuf>,
+    preparing_file: bool,
     attachment_import: AttachmentImport,
     choosing_file: bool,
     pub(super) busy: bool,
@@ -175,6 +179,7 @@ impl NumberingDraft {
                 .as_ref()
                 .map(|file| file.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            self.selected_files.len().to_string(),
         ]);
         snapshot
     }
@@ -800,6 +805,9 @@ impl Shell {
             fields,
             errors: Vec::new(),
             file: None,
+            prepared_file: None,
+            selected_files: Vec::new(),
+            preparing_file: false,
             attachment_import: AttachmentImport::default(),
             choosing_file: false,
             busy: false,
@@ -1011,11 +1019,29 @@ impl Shell {
     }
 
     fn numbering_attachment(&self, draft: &NumberingDraft, cx: &Context<Self>) -> impl IntoElement {
-        let file_name = draft
-            .file
-            .as_ref()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
+        let file_name = (!draft.selected_files.is_empty())
+            .then(|| {
+                if draft.selected_files.len() == 1 {
+                    draft.selected_files[0]
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                } else {
+                    format!(
+                        "{} ảnh scan · PDF {} trang",
+                        draft.selected_files.len(),
+                        draft.selected_files.len()
+                    )
+                }
+            })
+            .or_else(|| {
+                draft
+                    .file
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
             .or_else(|| {
                 draft
                     .editing
@@ -1027,7 +1053,7 @@ impl Shell {
         let hint = if draft.editing.is_some() {
             "Không bắt buộc. Tối đa 32 MB."
         } else {
-            "Không bắt buộc. PDF, Word hoặc ảnh. Tối đa 32 MB."
+            "Không bắt buộc. PDF, Word hoặc nhiều ảnh scan. Tối đa 32 MB sau khi ghép."
         };
         Form::vertical().w_full().child(
             Field::new().label("Tệp văn bản").child(
@@ -1082,6 +1108,28 @@ impl Shell {
                             },
                         )
                     })
+                    .when(draft.selected_files.len() > 1, |view| {
+                        view.child(
+                            v_flex()
+                                .gap_1()
+                                .children(draft.selected_files.iter().enumerate().map(
+                                    |(index, path)| {
+                                        div().id(format!("numbered-scan-page-{index}")).child(
+                                            caption(
+                                                format!(
+                                                    "Trang {} · {}",
+                                                    index + 1,
+                                                    path.file_name()
+                                                        .unwrap_or_default()
+                                                        .to_string_lossy()
+                                                ),
+                                                cx,
+                                            ),
+                                        )
+                                    },
+                                )),
+                        )
+                    })
                     .child(
                         h_flex()
                             .flex_wrap()
@@ -1093,11 +1141,11 @@ impl Shell {
                                     .label(if file_name.is_some() {
                                         "Chọn tệp thay thế…"
                                     } else {
-                                        "Chọn tệp…"
+                                        "Chọn tệp hoặc nhiều ảnh…"
                                     })
                                     .track_focus(&draft.file_focus)
-                                    .disabled(draft.busy)
-                                    .loading(draft.choosing_file)
+                                    .disabled(draft.busy || draft.preparing_file)
+                                    .loading(draft.choosing_file || draft.preparing_file)
                                     .on_click(cx.listener(|shell, _, window, cx| {
                                         shell.choose_numbered_file(window, cx)
                                     })),
@@ -1107,10 +1155,12 @@ impl Shell {
                                     Button::new("remove-numbered-file")
                                         .outline()
                                         .label("Bỏ tệp đã chọn")
-                                        .disabled(draft.busy)
+                                        .disabled(draft.busy || draft.preparing_file)
                                         .on_click(cx.listener(|shell, _, _, cx| {
                                             if let Some(draft) = &mut shell.numbering {
                                                 draft.file = None;
+                                                draft.prepared_file = None;
+                                                draft.selected_files.clear();
                                                 draft.attachment_import.reset();
                                                 draft
                                                     .errors
@@ -1144,26 +1194,61 @@ impl Shell {
         let Some(draft) = &mut self.numbering else {
             return;
         };
-        if draft.busy {
+        if draft.busy || draft.preparing_file {
             return;
         }
         draft.errors.retain(|error| error.field != "attachment");
-        let result = match paths {
-            [path] => match file_error(path, draft.editing.is_some()) {
-                None => Ok(path),
-                Some(error) => Err(error),
-            },
-            _ => Err("Chọn một tệp văn bản mỗi lần."),
-        };
-        match result {
-            Ok(path) => {
-                draft.file = Some(path.clone());
-                self.start_numbered_import(window, cx);
+        if paths.len() > 1 {
+            if paths.len() > 50 || paths.iter().any(|path| !scan_bundle::is_image(path)) {
+                draft.errors.push(FieldError {
+                    field: "attachment",
+                    message: "Chọn tối đa 50 ảnh JPG, PNG, BMP hoặc WebP cho một văn bản.",
+                });
+                cx.notify();
+                return;
             }
-            Err(message) => draft.errors.push(FieldError {
-                field: "attachment",
-                message,
-            }),
+            if let Some(message) = paths.iter().find_map(|path| file_error(path, false)) {
+                draft.errors.push(FieldError {
+                    field: "attachment",
+                    message,
+                });
+                cx.notify();
+                return;
+            }
+            let id = draft.id;
+            let paths = paths.to_vec();
+            draft.attachment_import.reset();
+            draft.preparing_file = true;
+            self.run_job(
+                { let paths = paths.clone(); move || scan_bundle::combine(&paths) },
+                move |shell, result, window, cx| {
+                    let Some(draft) = shell.numbering.as_mut().filter(|draft| draft.id == id && draft.preparing_file) else { return; };
+                    draft.preparing_file = false;
+                    match result {
+                        Ok(temp) => {
+                            draft.file = Some(temp.to_path_buf());
+                            draft.prepared_file = Some(temp);
+                            draft.selected_files = paths;
+                            shell.start_numbered_import(window, cx);
+                        }
+                        Err(_) => draft.errors.push(FieldError { field: "attachment", message: "Không ghép được ảnh scan thành PDF. Kiểm tra ảnh và dung lượng 32 MB." }),
+                    }
+                    cx.notify();
+                }, window, cx,
+            );
+        } else if let [path] = paths {
+            match file_error(path, draft.editing.is_some()) {
+                None => {
+                    draft.file = Some(path.clone());
+                    draft.prepared_file = None;
+                    draft.selected_files = vec![path.clone()];
+                    self.start_numbered_import(window, cx);
+                }
+                Some(message) => draft.errors.push(FieldError {
+                    field: "attachment",
+                    message,
+                }),
+            }
         }
         cx.notify();
     }
@@ -1177,8 +1262,8 @@ impl Shell {
         let prompt = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
-            prompt: Some("Chọn tệp văn bản".into()),
+            multiple: true,
+            prompt: Some("Chọn tệp văn bản hoặc nhiều ảnh scan".into()),
         });
         cx.spawn_in(window, async move |owner, cx| {
             let result = prompt.await;
@@ -1214,6 +1299,7 @@ impl Shell {
             return;
         };
         if draft.choosing_file
+            || draft.preparing_file
             || draft.busy
             || draft.attachment_import.is_reading()
             || self.deleting_file.is_some()

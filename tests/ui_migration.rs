@@ -597,6 +597,89 @@ fn record_primary_action_stays_visible_at_supported_window_sizes(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn numbering_combines_dropped_scan_pages_into_one_stored_pdf(cx: &mut TestAppContext) {
+    use gpui_kit::{ExternalPaths, FileDropEvent, InputEvent};
+    use so_xu_phat::shell::settings::AppSettings;
+    use so_xu_phat::store::LocalStore;
+
+    let directory = tempfile::tempdir().unwrap();
+    let scans = (1..=2)
+        .map(|page| {
+            let path = directory.path().join(format!("{page:02}.png"));
+            image::DynamicImage::new_rgb8(100, 120).save(&path).unwrap();
+            path
+        })
+        .collect::<Vec<_>>();
+    let store = LocalStore::open(directory.path()).unwrap();
+    let settings = AppSettings {
+        storage_directory: directory.path().to_owned(),
+        active_database_file: Some(store.path().to_owned()),
+        ..AppSettings::default()
+    };
+    cx.update(so_xu_phat::init);
+    let handle = cx.open_window(size(px(1440.0), px(900.0)), |window, cx| {
+        Root::new(
+            so_xu_phat::build_view_with_store(
+                store.load().unwrap(),
+                store.clone(),
+                settings,
+                window,
+                cx,
+            ),
+            window,
+            cx,
+        )
+    });
+    VisualTestContext::from_window(handle.into(), cx).simulate_accessibility_activation();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let item = window
+            .within("sidebar")
+            .find_by_label(Page::NumberedDocuments.label());
+        window
+            .within(item.path()[item.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+        window.click("new-numbered-document", cx);
+        window.click_at("quick-create-case", point(px(10.0), px(10.0)), cx);
+        window.click("case-name", cx);
+        window.input("Vụ việc scan nhiều trang", cx);
+        window.click("summary", cx);
+        window.input("Biên bản scan", cx);
+        window.within("numbering-kind").click("input", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+        let position = window.find("numbering-file-drop").bounds().center();
+        for event in [
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(scans.iter().cloned().collect()),
+            },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+            FileDropEvent::Ended,
+        ] {
+            window.dispatch_event(event.to_platform_input(), cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("issue-numbered-document", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let documents = store.numbered_documents().unwrap();
+    assert_eq!(documents.len(), 1);
+    assert_eq!(documents[0].number, 1);
+    let pdf = lopdf::Document::load(directory.path().join(&documents[0].relative_path)).unwrap();
+    assert_eq!(pdf.get_pages().len(), 2);
+}
+
+#[gpui_kit::test]
 fn numbered_document_form_saves_a_dropped_file_and_restores_the_list(cx: &mut TestAppContext) {
     use gpui_kit::{FileDropEvent, InputEvent};
     use so_xu_phat::domain::NumberedDocumentKind;
