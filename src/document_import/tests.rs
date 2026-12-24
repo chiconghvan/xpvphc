@@ -351,3 +351,80 @@ fn inspect_local_readers() {
         }
     }
 }
+
+#[test]
+fn scanned_decision_uses_quoted_offence_and_cross_checks_company_name() {
+    let lines = [
+        (1, "QUYẾT ĐỊNH"),
+        (1, "Xử phạt vi phạm hành chính"),
+        (
+            1,
+            "Căn cứ Nghị định số 123/2020/NĐ-CP ngày 01/01/2020 của Chính phủ quy",
+        ),
+        (
+            1,
+            "1. Xử phạt vi phạm hành chính đối với tổ chức có tên sau đây:",
+        ),
+        (1, "Tên của tổ chức: CÔNG TY MÂU"),
+        (
+            1,
+            "Số GCN đăng ký đầu tư/DN hoặc GP thành lập/ÐK hoạt động: 0123456789",
+        ),
+        (
+            1,
+            "Người đại diện theo pháp luật: Nguyễn Văn A Giới tính: Nam",
+        ),
+        (
+            1,
+            "2. Đã thực hiện hành vi vi phạm hành chính: “Không làm thu tục đôi chứng",
+        ),
+        (
+            1,
+            "nhận đăng ký xe”; cụ thể: Ngày 01/01/2020, đơn vị đã đổi tên thành “Công",
+        ),
+        (1, "ty Mẫu” theo giấy chứng nhận."),
+        (
+            2,
+            "3. Quy định tại: Điểm c, khoản 7, Điều 32, Nghị định số 123/2020/NĐ-CP",
+        ),
+        (2, "a) Hình thức xử phạt chính: Phạt tiên."),
+        (2, "Cụ thể: Phạt tiền 10.000.000đ (Mười triệu đồng chẵn)."),
+        (2, "b) Hình thức xử phạt bổ sung: Không."),
+        (2, "Phạt tiền: 500.000 đồng"),
+        (3, "Nơi nhận: KT. TRƯỞNG CÔNG AN XÃ"),
+        (3, "- Lưu: PHÓ TRƯỞNG CÔNG AN XÃ"),
+        (3, "Trung tá Nguyễn Văn B"),
+    ]
+    .map(|(page, text)| extract::Line {
+        page,
+        text: text.into(),
+        source: format!("Trang {page}"),
+        ocr: true,
+    });
+    let docs = extract::detect(&lines, None, true);
+    assert_eq!(docs.len(), 1);
+    let doc = &docs[0];
+    assert_eq!(doc.parties.len(), 1);
+    let fields = doc.parties[0]
+        .iter()
+        .chain(&doc.case_fields)
+        .map(|c| (c.key, c.value.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(fields[&Key::OrganizationName], "CÔNG TY MẪU");
+    assert!(doc.parties[0][0].uncertain);
+    assert_eq!(fields[&Key::RegistrationNumber], "0123456789");
+    assert_eq!(fields[&Key::Representative], "Nguyễn Văn A");
+    assert_eq!(
+        fields[&Key::Behavior],
+        "Không làm thủ tục đổi chứng nhận đăng ký xe"
+    );
+    assert!(!fields.contains_key(&Key::ViolationStart));
+    assert_eq!(fields[&Key::LegalDocument], "Nghị định số 123/2020/NĐ-CP");
+    assert_eq!(
+        fields[&Key::Provision],
+        "Điểm c, khoản 7, Điều 32, Nghị định số 123/2020/NĐ-CP"
+    );
+    assert_eq!(fields[&Key::Fine], "10000000");
+    assert_eq!(fields[&Key::SignerTitle], "PHÓ TRƯỞNG CÔNG AN XÃ");
+    assert_eq!(fields[&Key::Signer], "Nguyễn Văn B");
+}

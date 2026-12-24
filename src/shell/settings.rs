@@ -32,14 +32,30 @@ pub struct AppSettings {
     pub window_size: Option<[f32; 2]>,
 }
 
+const DATABASE_NAME: &str = "quan-ly-xp-vphc.sqlite3";
+
+// Keep the existing application ID and settings for deployed installations.
+fn project_dirs(debug: bool) -> Option<directories::ProjectDirs> {
+    let application = if debug {
+        "QuanLyXPVPHCDebug"
+    } else {
+        "QuanLyXPVPHC"
+    };
+    directories::ProjectDirs::from("vn", "SoXuPhat", application)
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
-        let storage_directory = directories::ProjectDirs::from("vn", "SoXuPhat", "QuanLyXPVPHC")
+        #[cfg(debug_assertions)]
+        let storage_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo-data");
+        #[cfg(not(debug_assertions))]
+        let storage_directory = project_dirs(false)
             .map(|dirs| dirs.data_local_dir().to_path_buf())
             .unwrap_or_else(std::env::temp_dir);
         Self {
+            active_database_file: cfg!(debug_assertions)
+                .then(|| storage_directory.join(DATABASE_NAME)),
             storage_directory,
-            active_database_file: None,
             sectors: SECTORS.iter().map(|value| (*value).to_owned()).collect(),
             dark_theme: false,
             window_size: None,
@@ -67,12 +83,11 @@ impl AppSettings {
     pub(super) fn database_path(&self) -> PathBuf {
         self.active_database_file
             .clone()
-            .unwrap_or_else(|| self.storage_directory.join("quan-ly-xp-vphc.sqlite3"))
+            .unwrap_or_else(|| self.storage_directory.join(DATABASE_NAME))
     }
 
     fn config_path() -> Option<PathBuf> {
-        directories::ProjectDirs::from("vn", "SoXuPhat", "QuanLyXPVPHC")
-            .map(|dirs| dirs.config_dir().join("settings.json"))
+        project_dirs(cfg!(debug_assertions)).map(|dirs| dirs.config_dir().join("settings.json"))
     }
 
     pub fn load() -> Self {
@@ -399,6 +414,48 @@ impl Shell {
                 filter.set_items(values.clone(), window, cx)
             });
             self.refresh_table(page, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_and_release_use_separate_settings() {
+        let release = directories::ProjectDirs::from("vn", "SoXuPhat", "QuanLyXPVPHC").unwrap();
+        let debug = project_dirs(true).unwrap();
+        assert_eq!(
+            project_dirs(false).unwrap().config_dir(),
+            release.config_dir()
+        );
+        assert_ne!(debug.config_dir(), release.config_dir());
+        let expected = if cfg!(debug_assertions) {
+            debug.config_dir()
+        } else {
+            release.config_dir()
+        };
+        assert_eq!(
+            AppSettings::config_path().unwrap(),
+            expected.join("settings.json")
+        );
+    }
+
+    #[test]
+    fn default_database_matches_build() {
+        let settings = AppSettings::default();
+        let release = project_dirs(false).unwrap();
+        if cfg!(debug_assertions) {
+            let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo-data");
+            assert_eq!(settings.storage_directory, demo);
+            assert_eq!(
+                settings.active_database_file,
+                Some(demo.join(DATABASE_NAME))
+            );
+        } else {
+            assert_eq!(settings.storage_directory, release.data_local_dir());
+            assert_eq!(settings.active_database_file, None);
         }
     }
 }

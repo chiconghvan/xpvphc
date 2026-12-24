@@ -265,14 +265,7 @@ impl ReadJob {
         for (index, page) in document.pages().iter().enumerate() {
             self.check(deadline)?;
             let text = page.text().map(|text| text.all()).unwrap_or_default();
-            let usable = text
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .take(40)
-                .count()
-                >= 40
-                && text.matches('\u{fffd}').count() < 5;
-            let (text, from_ocr) = if usable {
+            let (text, from_ocr) = if usable_pdf_text(&text) {
                 (text, false)
             } else {
                 let bitmap = page
@@ -393,6 +386,25 @@ impl ReadJob {
         }
         Ok(result)
     }
+}
+
+fn usable_pdf_text(text: &str) -> bool {
+    // Some scanners substitute ASCII '?' for Vietnamese letters in the hidden
+    // text layer. Count word-internal damage, ignoring ordinary punctuation.
+    let mut letters = 0;
+    let mut replacements = 0;
+    let mut damaged = 0;
+    let mut previous_letter = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        letters += usize::from(ch.is_alphanumeric());
+        replacements += usize::from(ch == '\u{fffd}');
+        if ch == '?' && previous_letter && chars.peek().is_some_and(|c| c.is_alphabetic()) {
+            damaged += 1;
+        }
+        previous_letter = ch.is_alphabetic();
+    }
+    letters >= 40 && replacements < 5 && !(damaged >= 2 && damaged * 100 >= letters)
 }
 
 fn extension(path: &Path) -> String {
@@ -533,5 +545,27 @@ fn push_docx_line(lines: &mut Vec<Line>, text: &str, number: usize) {
             page: 1,
             ocr: false,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::usable_pdf_text;
+
+    #[test]
+    fn pdf_text_requires_readable_words() {
+        assert!(!usable_pdf_text(
+            "Di?m c, kho?n 7, Di?u 32, Nghi dinh s? 168/2024/ND-CP ngày 26/12/2024"
+        ));
+        assert!(!usable_pdf_text("Số: 01"));
+        assert!(!usable_pdf_text(
+            "Quyết định xử phạt vi phạm hành chính đối với tổ chức �����"
+        ));
+        assert!(usable_pdf_text(
+            "Điểm c, khoản 7, Điều 32, Nghị định số 168/2024/NĐ-CP ngày 26/12/2024"
+        ));
+        assert!(usable_pdf_text(
+            "Người ký là ai? Địa chỉ trụ sở ở đâu? Có giấy chứng nhận không?"
+        ));
     }
 }

@@ -4,9 +4,9 @@ mod reader;
 pub(crate) use reader::{ReadError, ReadJob, ReviewFile};
 
 use crate::domain::{
-    Case, CaseOutcomeKind, Decision, Id, Minutes, NumberedDocumentKind, Organization, Outcome,
-    Person, Sanction, SanctionKind, Subject, SubjectProfile, lookup_key, parse_date,
-    validate_subject,
+    Case, CaseOutcomeKind, Decision, Id, Minutes, NumberedDocument, NumberedDocumentKind,
+    Organization, Outcome, Person, Sanction, SanctionKind, Subject, SubjectProfile, lookup_key,
+    parse_date, validate_subject,
 };
 use chrono::NaiveDate;
 use regex::Regex;
@@ -272,11 +272,15 @@ pub(crate) struct ApprovedImport {
     pub(crate) case_fields: Values,
 }
 
+fn empty_pending_outcome(case: &Case) -> bool {
+    matches!(&case.outcome, Outcome::Other {
+        kind: CaseOutcomeKind::Pending, basis, reference
+    } if basis.trim().is_empty() && reference.trim().is_empty())
+}
+
 pub(crate) fn case_field_available(case: &Case, key: Key) -> bool {
     use Key::*;
-    let pending = matches!(&case.outcome, Outcome::Other {
-        kind: CaseOutcomeKind::Pending, basis, reference
-    } if basis.trim().is_empty() && reference.trim().is_empty());
+    let pending = empty_pending_outcome(case);
     let minutes = case.minutes.as_ref();
     let decision = case.decision();
     match key {
@@ -332,6 +336,32 @@ fn decision(case: &mut Case) -> &mut Decision {
         unreachable!()
     };
     decision
+}
+
+/// The register owns the document number and date, even when OCR is skipped.
+pub(crate) fn apply_issued_document(
+    case: &mut Case,
+    document: &NumberedDocument,
+) -> Result<(), &'static str> {
+    match document.kind {
+        Some(NumberedDocumentKind::ViolationMinutes) => {
+            let record = minutes(case);
+            record.number = document.display_number();
+            record.date = Some(document.issue_date);
+        }
+        Some(NumberedDocumentKind::SanctionDecision) => {
+            if case.decision().is_none() && !empty_pending_outcome(case) {
+                return Err(
+                    "Vụ việc đã có kết quả xử lý khác. Hãy kiểm tra kết quả trước khi cấp số quyết định xử phạt.",
+                );
+            }
+            let record = decision(case);
+            record.number = document.display_number();
+            record.date = Some(document.issue_date);
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_case_fields(

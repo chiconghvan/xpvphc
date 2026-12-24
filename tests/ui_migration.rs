@@ -1539,7 +1539,9 @@ fn numbering_reviews_docx_before_creating_the_subject_and_case(cx: &mut TestAppC
     let ledger = store.load().unwrap();
     let case = ledger.case(issued.case_id).unwrap();
     assert_eq!(case.behavior, "Hành vi đã duyệt");
-    assert!(case.minutes.is_none());
+    let minutes = case.minutes.as_ref().unwrap();
+    assert_eq!(minutes.number, issued.display_number());
+    assert_eq!(minutes.date, Some(issued.issue_date));
     assert_eq!(
         ledger.subject(case.parties[0].id).unwrap().name(),
         "Công ty Mẫu"

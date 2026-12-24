@@ -962,6 +962,8 @@ impl LocalStore {
         document.attachment_id = attachment_id;
         document.numbered_at = Some(numbered_at);
         document.suffix = suffix.chars().next();
+        crate::document_import::apply_issued_document(&mut case, &document)
+            .map_err(StoreError::ImportConflict)?;
         if let (Some(attachment_id), Some((_, bytes, _))) = (attachment_id, attachment.as_ref()) {
             case.attachments.push(Attachment {
                 id: attachment_id,
@@ -2047,8 +2049,8 @@ mod tests {
         assert_eq!(saved_case.behavior, "Dữ liệu đang có");
         let minutes = saved_case.minutes.as_ref().unwrap();
         assert_eq!(minutes.maker, "Người lập đã duyệt");
-        assert_eq!(minutes.number, "Số đã ghi trong hồ sơ");
-        assert_eq!(minutes.date, changed.minutes.as_ref().unwrap().date);
+        assert_eq!(minutes.number, document.display_number());
+        assert_eq!(minutes.date, Some(document.issue_date));
         assert_eq!(issued.number, 1);
         assert_eq!(issued.issue_date, document.issue_date);
         assert_eq!(saved_case.parties[0].id, saved.subjects[0].id);
@@ -2084,6 +2086,58 @@ mod tests {
         let saved = store.load().unwrap();
         assert_eq!(saved.subjects.len(), 1);
         assert_eq!(saved.case(case.id).unwrap().parties.len(), 1);
+    }
+
+    #[test]
+    fn issuance_without_file_sets_only_the_corresponding_number_and_date() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path()).unwrap();
+        let ledger = store.load().unwrap();
+        let minutes = store
+            .save_numbered_document_with_case_optional(
+                NumberedDocument {
+                    id: Id::new_v4(),
+                    book_id: DEFAULT_DOCUMENT_BOOK_ID,
+                    case_id: Id::nil(),
+                    number: 7,
+                    suffix: Some('A'),
+                    issue_date: NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+                    kind: Some(NumberedDocumentKind::ViolationMinutes),
+                    numbered_at: None,
+                    attachment_id: None,
+                    summary: "Biên bản".into(),
+                    notes: String::new(),
+                    file_name: String::new(),
+                    relative_path: String::new(),
+                },
+                None,
+                "Hồ sơ mẫu",
+                None,
+                &ledger,
+            )
+            .unwrap();
+        let decision = store
+            .save_numbered_document_optional(
+                NumberedDocument {
+                    id: Id::new_v4(),
+                    number: 9,
+                    suffix: None,
+                    issue_date: NaiveDate::from_ymd_opt(2026, 11, 5).unwrap(),
+                    kind: Some(NumberedDocumentKind::SanctionDecision),
+                    ..minutes.clone()
+                },
+                None,
+            )
+            .unwrap();
+        let ledger = store.load().unwrap();
+        let case = ledger.case(minutes.case_id).unwrap();
+        let bb = case.minutes.as_ref().unwrap();
+        assert_eq!(bb.number, "7/a");
+        assert_eq!(bb.date, Some(minutes.issue_date));
+        let qd = case.decision().unwrap();
+        assert_eq!(qd.number, "9");
+        assert_eq!(qd.date, Some(decision.issue_date));
+        assert_eq!(case.period.start, None);
     }
 
     #[test]

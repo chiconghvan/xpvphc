@@ -226,7 +226,7 @@ const LABELS: &[Label] = &[
     ),
     Label::in_role(r"ma so doanh nghiep|ma so thue", EnterpriseNumber, Party),
     Label::in_role(
-        r"so (?:gcn|giay chung nhan) dang ky(?: dau tu/dn hoac gp thanh lap/dk hoat dong| doanh nghiep| kinh doanh)?|so dang ky",
+        r"so (?:gcn|giay chung nhan) dang ky(?: dau tu/dn hoac gp thanh lap/[dð]{1,2}k hoat dong| doanh nghiep| kinh doanh)?|so dang ky",
         RegistrationNumber,
         Party,
     ),
@@ -312,7 +312,7 @@ static STATED_AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
 static AMOUNT_CONTINUATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:(?:[a-z]{1,6}\s+)?[a-z]{1,6}\s*:\s*)?[0-9]").unwrap());
 static OTHER_SANCTION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\d{1,2}[.)]\s*)?(?:[+*\-]\s*)?(?:hinh thuc xu phat bo sung|bien phap khac phuc hau qua|dieu (?:[2-9]|[1-9][0-9])\s*[.:])").unwrap()
+    Regex::new(r"^(?:\d{1,2}[.)]\s*)?(?:[+*\-]\s*)?(?:[a-z]\)\s*)?(?:hinh thuc xu phat bo sung|bien phap khac phuc hau qua|dieu (?:[2-9]|[1-9][0-9])\s*[.:])").unwrap()
 });
 
 struct Folded {
@@ -393,6 +393,16 @@ impl BehaviorText<'_> {
             source,
             ..self.first.clone()
         };
+        if self.first.ocr
+            && let Some(quote) = quoted_behavior(&self.value)
+        {
+            static PROCEDURE: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"\b(?:thu|thủ) tục đôi (chứng nhận|giấy phép)\b").unwrap()
+            });
+            let value = PROCEDURE.replace_all(&quote, "thủ tục đổi $1");
+            add(fields, Behavior, &value, &line, true);
+            return;
+        }
         add(fields, Behavior, &self.value, &line, self.lines > 1);
         if let Some(first) = self.value.lines().next() {
             let key = lookup_key(first);
@@ -406,6 +416,98 @@ impl BehaviorText<'_> {
                 && date(first).is_some()
             {
                 add(fields, ViolationStart, first, &line, true);
+            }
+        }
+    }
+}
+
+// A quoted offence followed by "cụ thể" ends before the narrative, which
+// may run over several pages and include unrelated dates and citations.
+fn quoted_behavior(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(['“', '"'])?;
+    let (quote, suffix) = rest.split_once(['”', '"'])?;
+    if quote.trim().is_empty()
+        || !lookup_key(suffix.trim_start_matches([';', ',', '.', ' '])).starts_with("cu the:")
+    {
+        return None;
+    }
+    Some(quote.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+fn check_organization_name(doc: &mut DetectedDocument, lines: &[Line]) {
+    // Uppercase OCR often confuses Vietnamese tone marks. Only use the
+    // explicitly quoted new name when all base letters match the party.
+    static RENAMED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"doi ten thanh\s*["“]([^"”]{5,200})["”]"#).unwrap());
+    let [party] = doc.parties.as_mut_slice() else {
+        return;
+    };
+    let Some(name) = party.iter_mut().find(|c| c.key == OrganizationName) else {
+        return;
+    };
+    let key = lookup_key(&name.value);
+    for pair in lines.windows(2) {
+        if !pair[0].ocr
+            || pair[0].page != pair[1].page
+            || !lookup_key(&pair[0].text).contains("doi ten thanh")
+        {
+            continue;
+        }
+        let text = format!("{} {}", pair[0].text, pair[1].text);
+        let folded = Folded::new(&text);
+        if let Some(found) = RENAMED.captures(&folded.value).and_then(|c| c.get(1))
+            && lookup_key(found.as_str()) == key
+        {
+            let quoted = &text[folded.offsets[found.start()]..folded.offsets[found.end()]];
+            if quoted.to_uppercase() != name.value.to_uppercase() {
+                name.value = quoted.to_uppercase();
+                name.uncertain = true;
+                name.source
+                    .push_str(&format!(" · {} · {quoted}", pair[0].source));
+            }
+            break;
+        }
+    }
+}
+
+fn collect_deputy_signature(lines: &[Line], fields: &mut Vec<Candidate>) {
+    static RANK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:thieu|trung|thuong|dai) (?:ta|uy|tuong) (\p{L}+(?: \p{L}+){1,5})$")
+            .unwrap()
+    });
+    for (index, line) in lines.iter().enumerate() {
+        let title = Folded::new(&line.text);
+        let Some(start) = title.value.find("pho truong cong an ") else {
+            continue;
+        };
+        if index == 0
+            || lines[index - 1].page != line.page
+            || !lookup_key(&lines[index - 1].text).contains("kt. truong cong an ")
+        {
+            continue;
+        }
+        for next in lines[index + 1..]
+            .iter()
+            .take(4)
+            .take_while(|n| n.page == line.page)
+        {
+            let folded = Folded::new(&next.text);
+            if let Some(name) = RANK.captures(&folded.value).and_then(|c| c.get(1)) {
+                add(
+                    fields,
+                    SignerTitle,
+                    &line.text[title.offsets[start]..],
+                    line,
+                    true,
+                );
+                add(
+                    fields,
+                    Signer,
+                    &next.text[folded.offsets[name.start()]..],
+                    next,
+                    true,
+                );
+                return;
             }
         }
     }
@@ -476,7 +578,12 @@ fn collect(lines: &[Line], heading_index: usize, kind: Kind) -> DetectedDocument
             }
         }
         if !minutes && lowercase.starts_with("can cu ") && lowercase.contains("nghi dinh") {
-            add(&mut doc.case_fields, LegalDocument, &original, line, true);
+            static DECREE: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"nghi dinh (?:so )?\d+/\d{4}/nd-cp\b").unwrap());
+            let citation = DECREE.find(&folded.value).map_or(original.as_str(), |m| {
+                &original[folded.offsets[m.start()]..folded.offsets[m.end()]]
+            });
+            add(&mut doc.case_fields, LegalDocument, citation, line, true);
         }
 
         if !minutes && role == Facts {
@@ -674,6 +781,10 @@ fn collect(lines: &[Line], heading_index: usize, kind: Kind) -> DetectedDocument
     }
     if !party.is_empty() {
         doc.parties.push(party);
+    }
+    if !minutes {
+        check_organization_name(&mut doc, lines);
+        collect_deputy_signature(lines, &mut doc.case_fields);
     }
     doc
 }
