@@ -328,7 +328,7 @@ fn excel_import_reads_multiple_parties_and_measures() {
         ("legal-document", Text("Văn bản thử")),
         ("legal-provision", Text("Điều thử")),
         ("sanction", Text("Phạt tiền")),
-        ("fine", Number(500000.0)),
+        ("fine", Text("500.000")),
         ("reference", Text("001")),
     ];
     let input = workbook(

@@ -534,6 +534,7 @@ impl Shell {
                     ("Tiền phạt", true),
                 ],
                 cases,
+                width,
                 cx,
             )
             .into_any_element()
@@ -761,25 +762,11 @@ impl Shell {
                                     .child(subject.code.clone()),
                             )
                             .child(
-                                Button::new("preview-edit-subject")
+                                Button::new("open-subject")
                                     .small()
-                                    .ghost()
-                                    .icon(IconName::Pencil)
-                                    .accessibility_label("Sửa đối tượng")
-                                    .tooltip("Sửa đối tượng")
+                                    .label("Mở hồ sơ")
                                     .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.open(Child::EditSubject(id), window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("preview-delete-subject")
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Trash)
-                                    .accessibility_label("Xóa đối tượng")
-                                    .tooltip("Xóa đối tượng")
-                                    .on_click(cx.listener(move |shell, _, window, cx| {
-                                        shell.confirm_delete_subject(id, window, cx);
+                                        shell.open(Child::Subject(id), window, cx)
                                     })),
                             ),
                     )
@@ -787,15 +774,6 @@ impl Shell {
                         div()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(subject.name().to_owned()),
-                    )
-                    .child(
-                        Button::new("open-subject")
-                            .small()
-                            .self_start()
-                            .label("Mở hồ sơ")
-                            .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.open(Child::Subject(id), window, cx);
-                            })),
                     )
                     .child(info)
                     .child(
@@ -815,7 +793,7 @@ impl Shell {
             None => placeholder("Chưa có đối tượng", "Chọn một đối tượng trong danh sách.")
                 .into_any_element(),
         };
-        Self::lookup_preview(
+        self.lookup_preview(
             "subject-preview",
             Button::new("hide-subject-preview").on_click(
                 cx.listener(|shell, _, window, cx| shell.hide_subject_preview(window, cx)),
@@ -826,7 +804,12 @@ impl Shell {
         .into_any_element()
     }
 
-    fn confirm_delete_subject(&self, id: Id, window: &mut Window, cx: &mut Context<Shell>) {
+    pub(super) fn confirm_delete_subject(
+        &self,
+        id: Id,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
         let Some(subject) = self.ledger.subject(id) else {
             return;
         };

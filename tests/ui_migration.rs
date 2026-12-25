@@ -24,6 +24,14 @@ fn open_shell(
         Root::new(view, window, cx)
     });
     VisualTestContext::from_window(window.into(), cx).simulate_accessibility_activation();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let item = window.within("sidebar").find_by_label("Sổ vụ việc");
+        window
+            .within(item.path()[item.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+    })
+    .unwrap();
     (window, shell.expect("window built the production shell"))
 }
 
@@ -1260,10 +1268,12 @@ fn excel_import_renders_review_and_writes_only_after_confirmation(cx: &mut TestA
     visual.simulate_accessibility_activation();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        let item = window.within("sidebar").find_by_label("Nhập Excel");
+        let item = window.within("sidebar").find_by_label("Cài đặt");
         window
             .within(item.path()[item.path().len() - 2].clone())
             .click("sidebar-item", cx);
+        let tab = window.find_by_label("Nhập Excel");
+        window.click(tab.path().last().unwrap().clone(), cx);
         assert!(window.find_by_label("Tải mẫu Excel…").visible());
         assert!(window.find_by_label("Chọn tệp Excel…").visible());
         drop_workbook(window, &invalid_path, cx);
@@ -1546,4 +1556,132 @@ fn numbering_reviews_docx_before_creating_the_subject_and_case(cx: &mut TestAppC
         ledger.subject(case.parties[0].id).unwrap().name(),
         "Công ty Mẫu"
     );
+}
+
+#[gpui_kit::test]
+fn dashboard_and_status_stay_inside_the_workspace(cx: &mut TestAppContext) {
+    let (handle, shell) = open_shell(cx, so_xu_phat::demo::ledger(), 1440.);
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let item = window.within("sidebar").find_by_label("Tổng quan");
+        window
+            .within(item.path()[item.path().len() - 2].clone())
+            .click("sidebar-item", cx);
+        assert_eq!(shell.read(cx).page(), Page::Dashboard);
+        assert!(window.find("dashboard-period").visible());
+        assert!(window.find("dashboard-sector").visible());
+        assert_eq!(window.find("dashboard-reset").label(), Some("Đặt lại"));
+        assert!(window.try_find("detail-table-Lĩnh vực").is_none());
+        assert!(window.try_find("detail-table-Kết quả").is_none());
+        assert!(window.try_find("nav-import").is_none());
+    })
+    .unwrap();
+    for (width, height) in [
+        (1920., 1080.),
+        (1440., 900.),
+        (1024., 768.),
+        (800., 600.),
+        (640., 480.),
+        (320., 240.),
+    ] {
+        visual.simulate_resize(size(px(width), px(height)));
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let status = window.find("app-status-bar").bounds();
+            let content = window.find("page-content").bounds();
+            assert!(status.origin.x >= content.origin.x);
+            assert!(status.origin.y >= content.bottom());
+            assert!(status.bottom() <= px(height));
+            assert!(status.size.height > px(0.));
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn preview_actions_and_open_record_use_separate_rows(cx: &mut TestAppContext) {
+    let (handle, _) = open_shell(cx, so_xu_phat::demo::ledger(), 1440.);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let edit = window.find("preview-edit-case").bounds();
+        let delete = window.find("preview-delete-case").bounds();
+        let hide = window.find("hide-case-preview").bounds();
+        let open = window.find("open-case").bounds();
+        let code = window.find("preview-case-code").bounds();
+        assert!(edit.right() <= delete.left());
+        assert!(delete.right() <= hide.left());
+        assert_eq!(edit.center().y, hide.center().y);
+        assert!(open.top() >= hide.bottom());
+        assert!((open.center().y - code.center().y).abs() <= px(1.));
+        assert!(open.left() >= code.right());
+        assert!(open.right() <= window.find("case-preview").bounds().right());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn case_fine_inputs_group_thousands_and_save_whole_dong(cx: &mut TestAppContext) {
+    let mut ledger = so_xu_phat::demo::ledger();
+    ledger.cases[0].name = "Vụ việc kiểm thử tiền phạt".into();
+    let case_id = ledger.cases[0].id;
+    if let so_xu_phat::domain::Outcome::Sanctioned(decision) = &mut ledger.cases[0].outcome {
+        let measure = &mut decision.measures[0];
+        measure.sanction_kind = Some(so_xu_phat::domain::SanctionKind::Fine);
+        measure.fine = Some(1_250_000);
+    }
+    let (handle, shell) = open_shell(cx, ledger, 1440.);
+    VisualTestContext::from_window(handle.into(), cx).simulate_resize(size(px(1440.), px(1800.)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("preview-edit-case", cx);
+        assert_eq!(window.find("fine").value(), Some("2.500.000"));
+        assert_eq!(window.find("extra-fine").value(), Some("1.250.000"));
+        window.click("fine", cx);
+        window.press("cmd-a", cx);
+    })
+    .unwrap();
+    for digit in ["1", "2", "3", "4", "5", "6", "7"] {
+        cx.update_window(handle.into(), |_, window, cx| window.input(digit, cx))
+            .unwrap();
+    }
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("fine").value(), Some("1.234.567"));
+        window.click("extra-fine", cx);
+        window.press("cmd-a", cx);
+        window.input("2.345.678", cx);
+        assert_eq!(window.find("extra-fine").value(), Some("2.345.678"));
+        window.click("record-next", cx);
+        window.click("record-next", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(case_id, CaseTab::Overview))
+        );
+        window.click("edit-case", cx);
+        assert_eq!(window.find("fine").value(), Some("1.234.567"));
+        assert_eq!(window.find("extra-fine").value(), Some("2.345.678"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn case_overview_shows_the_outcome_and_links_to_the_decision(cx: &mut TestAppContext) {
+    let ledger = so_xu_phat::demo::ledger();
+    let case = ledger.cases[0].id;
+    let (window, shell) = open_shell(cx, ledger, 1440.);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("open-case", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(case, CaseTab::Overview))
+        );
+        assert!(window.find("case-decision-summary").visible());
+        assert!(window.find("case-fine-summary").visible());
+        window.click("overview-show-decision", cx);
+        assert_eq!(
+            shell.read(cx).active_child(),
+            Some(Child::Case(case, CaseTab::Decision))
+        );
+        assert!(window.find("case-decision-summary").visible());
+    })
+    .unwrap();
 }

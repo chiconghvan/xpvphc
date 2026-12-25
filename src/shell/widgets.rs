@@ -5,7 +5,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     h_flex,
     label::Label,
-    scroll::Scrollbar,
+    scroll::{ScrollableElement, Scrollbar},
     table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     v_flex,
 };
@@ -123,41 +123,106 @@ pub fn placeholder(title: &'static str, description: &'static str) -> Empty {
     )
 }
 
+fn detail_column_width(headers: &[(&str, bool)], index: usize) -> f32 {
+    if index == 0 {
+        return 4.;
+    }
+    match headers[index - 1].0 {
+        "Nhóm" => 13.,
+        "Biện pháp" => 23.,
+        "Lý do" => 22.,
+        "Mã vụ việc" => 11.,
+        "Tên vụ việc" => 20.,
+        "Ngày vi phạm" => 12.,
+        "Lĩnh vực" => 14.,
+        "Kết quả xử lý" => 18.,
+        "Tiền phạt" => 15.,
+        "Số vụ" | "Tỷ lệ" => 9.,
+        _ => 20.,
+    }
+}
+
 pub fn small_table(
     headers: &[(&'static str, bool)],
     rows: Vec<Vec<AnyElement>>,
+    width: gpui_kit::Pixels,
     cx: &App,
-) -> Table {
-    Table::new()
+) -> AnyElement {
+    if width < cx.theme().font_size * 45. {
+        return v_flex()
+            .id(format!("detail-records-{}", headers[0].0))
+            .gap_3()
+            .children(rows.into_iter().enumerate().map(|(index, cells)| {
+                v_flex()
+                    .id(("detail-record", index))
+                    .gap_2()
+                    .child(caption(format!("{}", index + 1), cx))
+                    .child(
+                        DescriptionList::horizontal()
+                            .columns(1)
+                            .label_width(rems(8.))
+                            .bordered(false)
+                            .children(headers.iter().zip(cells).map(|((title, _), cell)| {
+                                DescriptionItem::new(*title).value(cell)
+                            })),
+                    )
+            }))
+            .into_any_element();
+    }
+    div()
+        .min_w_0()
+        .w_full()
+        .overflow_x_scrollbar()
         .child(
-            TableHeader::new().child(
-                TableRow::new().children(
-                    std::iter::once(("STT", true))
-                        .chain(headers.iter().copied())
-                        .map(|(name, numeric)| {
-                            let head = TableHead::new()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(name);
-                            if numeric { head.text_right() } else { head }
-                        }),
-                ),
-            ),
-        )
-        .child(
-            TableBody::new().children(rows.into_iter().enumerate().map(|(row_index, cells)| {
-                let ordinal = text_cell((row_index + 1).to_string());
-                TableRow::new().children(std::iter::once(ordinal).chain(cells).enumerate().map(
-                    |(index, cell)| {
-                        let cell = TableCell::new().child(cell);
-                        if index == 0 || headers.get(index - 1).is_some_and(|header| header.1) {
-                            cell.text_right()
-                        } else {
-                            cell
-                        }
+            Table::new()
+                .id(format!("detail-table-{}", headers[0].0))
+                .min_w_0()
+                .child(
+                    TableHeader::new().child(
+                        TableRow::new().children(
+                            std::iter::once(("STT", true))
+                                .chain(headers.iter().copied())
+                                .enumerate()
+                                .map(|(index, (name, numeric))| {
+                                    let head = TableHead::new()
+                                        .w(rems(detail_column_width(headers, index)))
+                                        .flex_shrink_0()
+                                        .min_w_0()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(name);
+                                    if numeric { head.text_right() } else { head }
+                                }),
+                        ),
+                    ),
+                )
+                .child(TableBody::new().children(rows.into_iter().enumerate().map(
+                    |(row_index, cells)| {
+                        let ordinal = text_cell((row_index + 1).to_string());
+                        TableRow::new().children(
+                            std::iter::once(ordinal).chain(cells).enumerate().map(
+                                |(index, cell)| {
+                                    let numeric = index == 0 || headers[index - 1].1;
+                                    let cell = TableCell::new()
+                                        .w(rems(detail_column_width(headers, index)))
+                                        .flex_shrink_0()
+                                        .min_w_0()
+                                        .items_start()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .w_full()
+                                                .whitespace_normal()
+                                                .when(numeric, |value| value.text_right())
+                                                .child(cell),
+                                        );
+                                    if numeric { cell.text_right() } else { cell }
+                                },
+                            ),
+                        )
                     },
-                ))
-            })),
+                ))),
         )
+        .into_any_element()
 }
 
 pub(super) fn file_drop_zone(id: &'static str, hint: &'static str, cx: &App) -> Stateful<Div> {

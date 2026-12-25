@@ -349,6 +349,28 @@ fn inspect_local_readers() {
                 "{variable}: {key:?}"
             );
         }
+        for (suffix, key) in [
+            ("DATE", Key::ViolationStart),
+            ("LOCATION", Key::ViolationLocation),
+        ] {
+            if let Ok(expected) = std::env::var(format!("{variable}_{suffix}")) {
+                let candidates: Vec<_> = documents
+                    .iter()
+                    .flat_map(|doc| &doc.case_fields)
+                    .filter(|field| field.key == key)
+                    .collect();
+                if expected == "-" {
+                    assert!(candidates.is_empty(), "{variable}: unexpected {key:?}");
+                } else {
+                    assert!(
+                        candidates.iter().any(|field| {
+                            lookup_key(&field.value) == lookup_key(&expected) && field.uncertain
+                        }),
+                        "{variable}: missing reviewed {key:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -427,4 +449,177 @@ fn scanned_decision_uses_quoted_offence_and_cross_checks_company_name() {
     assert_eq!(fields[&Key::Fine], "10000000");
     assert_eq!(fields[&Key::SignerTitle], "PHÓ TRƯỞNG CÔNG AN XÃ");
     assert_eq!(fields[&Key::Signer], "Nguyễn Văn B");
+}
+
+fn violation_candidates(
+    kind: NumberedDocumentKind,
+    pages: &[(usize, &str)],
+) -> Vec<DetectedDocument> {
+    let lines: Vec<_> = pages
+        .iter()
+        .map(|&(page, text)| extract::Line {
+            page,
+            text: text.into(),
+            source: format!("Trang {page}"),
+            ocr: true,
+        })
+        .collect();
+    extract::detect(&lines, Some(kind), true)
+}
+
+#[test]
+fn incident_date_and_location_come_from_the_offence_across_lines() {
+    for kind in [
+        NumberedDocumentKind::ViolationMinutes,
+        NumberedDocumentKind::SanctionDecision,
+    ] {
+        let docs = violation_candidates(
+            kind,
+            &[
+                (1, "Hôm nay, ngày 08/10/2025 tại Trụ sở đơn vị."),
+                (
+                    1,
+                    "2. Đã thực hiện hành vi vi phạm hành chính: (8) Khoảng 13 giờ 30 phút, ngày",
+                ),
+                (
+                    2,
+                    "07/10/2025, người điều khiển trú tại thôn A có hành vi vận chuyển vật liệu để rơi vãi ra",
+                ),
+                (2, "môi trường trong khi tham gia giao thông tại thôn B,"),
+                (2, "xã C, tỉnh D. Xe đã được đưa về trụ sở."),
+                (2, "3. Quy định tại: Khoản 3, Điều 25."),
+                (
+                    2,
+                    "Biên bản đã giao trực tiếp cho tổ chức vi phạm vào hồi 9 giờ, ngày 09/10/2025.",
+                ),
+            ],
+        );
+        let fields = &docs[0].case_fields;
+        for (key, value) in [
+            (Key::ViolationStart, "07/10/2025"),
+            (Key::ViolationLocation, "thôn B, xã C, tỉnh D"),
+        ] {
+            let found: Vec<_> = fields.iter().filter(|field| field.key == key).collect();
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].value, value);
+            assert!(found[0].source.contains("Trang 2") && found[0].uncertain);
+        }
+    }
+}
+
+#[test]
+fn explicit_incident_period_extracts_both_endpoints_and_rejects_a_reversed_range() {
+    for (period, expected_end) in [
+        (
+            "Từ ngày 02 tháng 10 năm 2025 đến ngày 06/10/2025",
+            Some("06/10/2025"),
+        ),
+        ("Từ ngày 06/10/2025 đến ngày 02/10/2025", None),
+    ] {
+        let line = format!("Thời gian vi phạm: {period}.");
+        let docs = violation_candidates(
+            NumberedDocumentKind::ViolationMinutes,
+            &[(1, "BIÊN BẢN VI PHẠM HÀNH CHÍNH"), (1, &line)],
+        );
+        let fields: Vec<_> = docs.iter().flat_map(|doc| &doc.case_fields).collect();
+        assert_eq!(
+            fields
+                .iter()
+                .find(|field| field.key == Key::ViolationEnd)
+                .map(|field| field.value.as_str()),
+            expected_end
+        );
+        assert_eq!(
+            fields
+                .iter()
+                .find(|field| field.key == Key::ViolationStart)
+                .map(|field| field.value.as_str()),
+            expected_end.map(|_| "02/10/2025")
+        );
+    }
+}
+
+#[test]
+fn administrative_dates_and_locations_do_not_fill_the_incident() {
+    let docs = violation_candidates(
+        NumberedDocumentKind::ViolationMinutes,
+        &[
+            (1, "Hôm nay, ngày 16/12/2026 tại Trụ sở đơn vị."),
+            (
+                1,
+                "Hành vi vi phạm được phát hiện tại trụ sở trong quá trình tiếp nhận hồ sơ.",
+            ),
+            (
+                1,
+                "2. Đã có hành vi vi phạm hành chính: Ngày 06/02/2018, doanh nghiệp đã đổi tên.",
+            ),
+            (1, "3. Quy định tại: văn bản ngày 26/12/2024."),
+            (
+                2,
+                "Biên bản đã giao cho người vi phạm vào hồi 11 giờ, ngày 16/12/2026.",
+            ),
+        ],
+    );
+    assert!(!docs[0].case_fields.iter().any(|field| matches!(
+        field.key,
+        Key::ViolationStart | Key::ViolationEnd | Key::ViolationLocation
+    )));
+}
+
+#[test]
+fn explicit_discovery_date_is_only_a_candidate_for_manual_review() {
+    let docs = violation_candidates(
+        NumberedDocumentKind::ViolationMinutes,
+        &[
+            (1, "BIÊN BẢN VI PHẠM HÀNH CHÍNH"),
+            (
+                1,
+                "Hành vi vi phạm được phát hiện vào hồi 11 giờ 30 phút, ngày 16/12/2026.",
+            ),
+        ],
+    );
+    let candidate = docs[0]
+        .case_fields
+        .iter()
+        .find(|field| field.key == Key::ViolationStart)
+        .unwrap();
+    assert_eq!(candidate.value, "16/12/2026");
+    assert!(candidate.uncertain && candidate.source.contains("Ngày phát hiện"));
+}
+
+#[test]
+fn conflicting_incident_dates_for_the_same_party_require_review() {
+    let lines = [
+        (1, "BIÊN BẢN VI PHẠM HÀNH CHÍNH"),
+        (
+            1,
+            "Tiến hành lập biên bản vi phạm hành chính đối với cá nhân có tên sau đây:",
+        ),
+        (1, "Số CCCD: 012345678901"),
+        (1, "Ngày vi phạm: 04/10/2025"),
+        (2, "QUYẾT ĐỊNH XỬ PHẠT VI PHẠM HÀNH CHÍNH"),
+        (
+            2,
+            "1. Xử phạt vi phạm hành chính đối với cá nhân có tên sau đây:",
+        ),
+        (2, "Số CCCD: 012345678901"),
+        (2, "Ngày vi phạm: 05/10/2025"),
+    ]
+    .map(|(page, text)| extract::Line {
+        page,
+        text: text.into(),
+        source: format!("Trang {page}"),
+        ocr: false,
+    });
+    let docs = extract::detect(&lines, None, true);
+    assert_eq!(docs.len(), 2);
+    for (doc, expected) in docs.iter().zip(["04/10/2025", "05/10/2025"]) {
+        assert!(
+            doc.case_fields
+                .iter()
+                .any(|field| field.key == Key::ViolationStart
+                    && field.value == expected
+                    && field.uncertain)
+        );
+    }
 }

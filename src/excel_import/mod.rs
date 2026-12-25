@@ -149,6 +149,8 @@ impl InputRow {
                 let value = match field.kind {
                     CellKind::Date => parse_date(&field.value)
                         .map_or_else(|| field.value.clone(), crate::domain::format_date),
+                    CellKind::Money => crate::domain::parse_money(&field.value)
+                        .map_or_else(|| field.value.clone(), crate::domain::money),
                     _ => field.value.clone(),
                 };
                 DetailField {
@@ -159,6 +161,7 @@ impl InputRow {
                     }),
                     name: field.name.to_owned(),
                     value,
+                    is_money: matches!(field.kind, CellKind::Money),
                     options: match field.kind {
                         CellKind::List(options) => options,
                         _ => &[],
@@ -240,6 +243,7 @@ pub struct DetailField {
     pub address: Option<CellAddress>,
     pub name: String,
     pub value: String,
+    pub is_money: bool,
     pub options: &'static [&'static str],
 }
 
@@ -249,6 +253,7 @@ impl DetailField {
             address: None,
             name: name.into(),
             value,
+            is_money: false,
             options: &[],
         }
     }
@@ -542,12 +547,13 @@ fn cell_value(data: &Data, column: Column) -> Result<String, &'static str> {
         CellKind::Date => parse_date(&text)
             .map(|date| date.to_string())
             .ok_or("Nhập một ngày hợp lệ theo dd/mm/yyyy."),
-        CellKind::Money => text
-            .parse::<i64>()
-            .ok()
-            .filter(|amount| (1..=999_999_999_999).contains(amount))
-            .map(|amount| amount.to_string())
-            .ok_or("Nhập số tiền nguyên dương bằng đồng."),
+        CellKind::Money => (match data {
+            Data::Float(value) if value.fract() != 0. => None,
+            _ => crate::domain::parse_money(&text),
+        })
+        .filter(|amount| (1..=999_999_999_999).contains(amount))
+        .map(|amount| amount.to_string())
+        .ok_or("Nhập số tiền nguyên dương bằng đồng."),
         CellKind::List(options) if !options.contains(&text.as_str()) => {
             Err("Chọn một giá trị trong danh sách của mẫu.")
         }
@@ -622,3 +628,25 @@ fn next_number(code: &str) -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn money_cells_accept_grouped_text_and_reject_fractional_numbers() {
+    let column = Column {
+        key: "fine",
+        name: "Mức phạt",
+        kind: CellKind::Money,
+        required: true,
+        note: "",
+    };
+    assert_eq!(
+        cell_value(&Data::String("1.250.000".into()), column),
+        Ok("1250000".into())
+    );
+    assert_eq!(
+        cell_value(&Data::Float(1_250_000.), column),
+        Ok("1250000".into())
+    );
+    assert!(cell_value(&Data::Float(1.125), column).is_err());
+    assert!(cell_value(&Data::String("12.50".into()), column).is_err());
+}

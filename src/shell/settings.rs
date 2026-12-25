@@ -19,7 +19,29 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub(super) const DOCUMENT_BOOKS_TAB: usize = 3;
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SettingsTab {
+    #[default]
+    Storage,
+    Appearance,
+    Sectors,
+    DocumentBooks,
+    ExcelImport,
+}
+impl SettingsTab {
+    fn index(self) -> usize {
+        self as usize
+    }
+    fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Appearance,
+            2 => Self::Sectors,
+            3 => Self::DocumentBooks,
+            4 => Self::ExcelImport,
+            _ => Self::Storage,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -174,11 +196,15 @@ impl Shell {
             ))
     }
 
-    pub(super) fn render_settings(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_settings(
+        &self,
+        width: gpui_kit::Pixels,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let dark = cx.theme().is_dark();
         let tab = match self.settings_tab {
-            0 => self.render_storage_settings(cx).into_any_element(),
-            1 => h_flex()
+            SettingsTab::Storage => self.render_storage_settings(cx).into_any_element(),
+            SettingsTab::Appearance => h_flex()
                 .gap_2()
                 .flex_wrap()
                 .child(div().w(rems(9.)).child("Chế độ hiển thị"))
@@ -196,8 +222,9 @@ impl Shell {
                     ),
                 )
                 .into_any_element(),
-            2 => self.render_catalog(false),
-            _ => self.render_catalog(true),
+            SettingsTab::Sectors => self.render_catalog(false),
+            SettingsTab::DocumentBooks => self.render_catalog(true),
+            SettingsTab::ExcelImport => self.render_excel_import(width, cx),
         };
         v_flex()
             .gap_2()
@@ -208,8 +235,8 @@ impl Shell {
                 scene_bar(cx)
                     .child(scene_title("Cài đặt").flex_basis(rems(5.0)))
                     .children(match self.settings_tab {
-                        2 => Some(self.catalog_add_button(false, cx)),
-                        DOCUMENT_BOOKS_TAB if self.local_store.is_some() => {
+                        SettingsTab::Sectors => Some(self.catalog_add_button(false, cx)),
+                        SettingsTab::DocumentBooks if self.local_store.is_some() => {
                             Some(self.catalog_add_button(true, cx))
                         }
                         _ => None,
@@ -219,25 +246,36 @@ impl Shell {
                 TabBar::new("settings-tabs")
                     .menu(true)
                     .underline()
-                    .selected_index(self.settings_tab)
+                    .selected_index(self.settings_tab.index())
                     .children(
-                        ["Lưu trữ", "Giao diện", "Lĩnh vực xử phạt", "Sổ văn bản"]
-                            .map(|label| Tab::new().label(label)),
+                        [
+                            "Lưu trữ",
+                            "Giao diện",
+                            "Lĩnh vực xử phạt",
+                            "Sổ văn bản",
+                            "Nhập Excel",
+                        ]
+                        .map(|label| Tab::new().label(label)),
                     )
                     .on_click(cx.listener(|shell, tab: &usize, window, cx| {
-                        shell.settings_tab = *tab;
-                        if *tab == DOCUMENT_BOOKS_TAB {
+                        shell.settings_tab = SettingsTab::from_index(*tab);
+                        if shell.settings_tab == SettingsTab::DocumentBooks {
                             shell.reload_document_books(cx);
                         }
                         shell.refresh_catalogs(cx);
                         shell.scroll_to_top(window, cx);
                     })),
             )
-            .child(if self.settings_tab >= 2 {
-                tab
-            } else {
-                scene_body(&self.scroll, tab).into_any_element()
-            })
+            .child(
+                if matches!(
+                    self.settings_tab,
+                    SettingsTab::Sectors | SettingsTab::DocumentBooks | SettingsTab::ExcelImport
+                ) {
+                    tab
+                } else {
+                    scene_body(&self.scroll, tab).into_any_element()
+                },
+            )
             .into_any_element()
     }
 

@@ -417,13 +417,11 @@ pub(crate) fn apply_case_fields(
     Ok(())
 }
 
+const DATE_PATTERN: &str =
+    r"\b([0-9]{1,2})\s*(?:[/\.\-]|thang)\s*([0-9]{1,2})\s*(?:[/\.\-]|nam)\s*([0-9]{4})\b";
+
 fn date(text: &str) -> Option<NaiveDate> {
-    static DATE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"\b([0-9]{1,2})\s*(?:[/.\-]|thang)\s*([0-9]{1,2})\s*(?:[/.\-]|nam)\s*([0-9]{4})\b",
-        )
-        .unwrap()
-    });
+    static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(DATE_PATTERN).unwrap());
     let text = lookup_key(text);
     if let Some(date) = parse_date(&text) {
         return Some(date);

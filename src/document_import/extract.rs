@@ -1,4 +1,4 @@
-use super::{Candidate, DetectedDocument, Key, date, fine};
+use super::{Candidate, DATE_PATTERN, DetectedDocument, Key, date, fine};
 use crate::domain::{NumberedDocumentKind as Kind, SanctionKind, accent_fold, lookup_key};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -44,7 +44,7 @@ pub(super) fn detect(lines: &[Line], hint: Option<Kind>, paged: bool) -> Vec<Det
                 .map(|kind| (0, Some(kind))),
         );
     }
-    boundaries
+    let mut documents: Vec<_> = boundaries
         .iter()
         .enumerate()
         .filter_map(|(index, &(heading_index, kind))| {
@@ -82,7 +82,59 @@ pub(super) fn detect(lines: &[Line], hint: Option<Kind>, paged: bool) -> Vec<Det
             doc.location = location;
             doc.has_fields().then_some(doc)
         })
-        .collect()
+        .collect();
+    flag_conflicting_violation_fields(&mut documents);
+    documents
+}
+
+fn flag_conflicting_violation_fields(documents: &mut [DetectedDocument]) {
+    let identities: Vec<Vec<_>> = documents
+        .iter()
+        .map(|document| {
+            document
+                .parties
+                .iter()
+                .filter_map(|fields| {
+                    let values = fields
+                        .iter()
+                        .filter(|field| {
+                            !fields
+                                .iter()
+                                .any(|other| other.key == field.key && other.value != field.value)
+                        })
+                        .map(|field| (field.key, field.value.clone()))
+                        .collect();
+                    super::identity(&values)
+                })
+                .collect()
+        })
+        .collect();
+    for right in 1..documents.len() {
+        let (left, current) = documents.split_at_mut(right);
+        let current = &mut current[0];
+        for (index, other) in left.iter_mut().enumerate() {
+            if other.kind == current.kind
+                || !identities[index]
+                    .iter()
+                    .any(|id| identities[right].contains(id))
+            {
+                continue;
+            }
+            for field in current.case_fields.iter_mut().filter(|f| {
+                matches!(
+                    f.key,
+                    Key::ViolationStart | Key::ViolationEnd | Key::ViolationLocation
+                )
+            }) {
+                for alternative in other.case_fields.iter_mut().filter(|f| f.key == field.key) {
+                    if lookup_key(&field.value) != lookup_key(&alternative.value) {
+                        field.uncertain = true;
+                        alternative.uncertain = true;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn heading_key(text: &str) -> Option<Kind> {
@@ -254,8 +306,8 @@ const LABELS: &[Label] = &[
         r"(?:(?:da )?co (?:cac )?|da thuc hien(?: cac)? |cac )?hanh vi vi pham(?: hanh chinh)?(?: sau day| nhu sau)?|noi dung vi pham",
         Behavior,
     ),
-    Label::anywhere(r"ngay bat dau vi pham|tu ngay", ViolationStart),
-    Label::anywhere(r"ngay ket thuc vi pham|den ngay", ViolationEnd),
+    Label::anywhere(r"ngay bat dau vi pham", ViolationStart),
+    Label::anywhere(r"ngay ket thuc vi pham", ViolationEnd),
     Label::anywhere(
         r"ngay vi pham|thoi diem vi pham|thoi gian vi pham",
         ViolationStart,
@@ -393,6 +445,7 @@ impl BehaviorText<'_> {
             source,
             ..self.first.clone()
         };
+        collect_violation_facts(&self.value, &line, fields);
         if self.first.ocr
             && let Some(quote) = quoted_behavior(&self.value)
         {
@@ -404,19 +457,138 @@ impl BehaviorText<'_> {
             return;
         }
         add(fields, Behavior, &self.value, &line, self.lines > 1);
-        if let Some(first) = self.value.lines().next() {
-            let key = lookup_key(first);
-            let key = NUMBERED_SECTION
-                .find(&key)
-                .map_or(key.as_str(), |item| key[item.end()..].trim_start());
-            if ["vao ", "khoang ", "hoi ", "ngay "]
+    }
+}
+
+fn collect_violation_facts(text: &str, line: &Line, fields: &mut Vec<Candidate>) {
+    // A date is a candidate only when the opening describes the incident
+    // or the text explicitly ties the date to the offence.
+    static LEADING_MARKER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[^a-z0-9]+|[0-9]{1,2}[.)]\s*)+").unwrap());
+    static PERIOD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"^\s*(?:trong khoang thoi gian\s+)?tu\s+(?:ngay\s+)?(?P<start>{DATE_PATTERN})\s*(?:den|toi|[-–])\s*(?:ngay\s+)?(?P<end>{DATE_PATTERN})"
+        )).unwrap()
+    });
+    static INCIDENT_TIME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"^\s*(?:(?:vao|khoang|hoi|luc)\s+)*(?:\d{{1,2}}\s*(?:gio|h)\s*(?:\d{{1,2}}(?:\s*phut)?)?\s*[,;]?\s*)?ngay\s+(?P<date>{DATE_PATTERN})"
+        )).unwrap()
+    });
+    static EXPLICIT_TIME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:hanh vi )?vi pham(?: hanh chinh)? (?:xay ra|duoc thuc hien)\s*").unwrap()
+    });
+    static HISTORICAL_DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:doi ten|thay doi (?:ten|thong tin)|(?:duoc )?cap (?:ngay|giay)|(?:sinh|sn) ngay|dang ky thay doi)\b").unwrap()
+    });
+    static LOCATION_CUE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b(?:(?:vi pham|hanh vi)(?: hanh chinh)? (?:xay ra|duoc thuc hien)|trong khi tham gia giao thong|co hanh vi [^.;]{1,220}?)\s+tai\s+").unwrap()
+    });
+    static LOCATION_AFTER_DATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*,?\s*tai\s+").unwrap());
+    static LOCATION_END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"[.;!?][\s”"']|[,;]\s*(?:ong|ba|vao|luc|khoang|ngay)\s+|\s+(?:tai thoi diem|vao thoi diem|quy dinh tai|voi hanh vi|thuoc truong hop)\b"#).unwrap()
+    });
+
+    let narrative = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let folded = Folded::new(&narrative);
+    let original =
+        |start: usize, end: usize| &narrative[folded.offsets[start]..folded.offsets[end]];
+    let evidence = |start, end| Line {
+        text: original(start, end).trim().to_owned(),
+        ..line.clone()
+    };
+    let leading = LEADING_MARKER.find(&folded.value).map_or(0, |m| m.end());
+    let explicit = EXPLICIT_TIME.find_iter(&folded.value).find(|cue| {
+        let tail = &folded.value[cue.end()..];
+        INCIDENT_TIME.is_match(tail) || PERIOD.is_match(tail)
+    });
+    let timing = explicit.as_ref().map_or(leading, |m| m.end());
+    let description = &folded.value[timing..];
+    let mut location_after_date = None;
+    if let Some(period) = PERIOD.captures(description) {
+        let start = &period["start"];
+        let end = &period["end"];
+        if date(start)
+            .zip(date(end))
+            .is_some_and(|(start, end)| start <= end)
+        {
+            let source = evidence(0, timing + period.get(0).unwrap().end());
+            add(fields, ViolationStart, start, &source, true);
+            add(fields, ViolationEnd, end, &source, true);
+            let end = timing + period.get(0).unwrap().end();
+            location_after_date = LOCATION_AFTER_DATE
+                .find(&folded.value[end..])
+                .map(|m| (timing, end + m.end()));
+        }
+    } else if let Some(incident) = INCIDENT_TIME.captures(description) {
+        let end = timing + incident.get(0).unwrap().end();
+        // Check only the first clause after the date. Later context may
+        // contain identity, registration, or other unrelated dates.
+        let clause = folded.value[end..].split([';', '.']).next().unwrap_or("");
+        let clause: String = clause.chars().take(200).collect();
+        let action_clause = clause.split("co hanh vi").next().unwrap_or("");
+        if (explicit.is_some() || !HISTORICAL_DATE.is_match(action_clause))
+            && date(&incident["date"]).is_some()
+        {
+            let evidence_end = narrative.len().min(folded.offsets[end] + 180);
+            let evidence_end = narrative.floor_char_boundary(evidence_end);
+            let source = Line {
+                text: narrative[..evidence_end].to_owned(),
+                ..line.clone()
+            };
+            add(fields, ViolationStart, &incident["date"], &source, true);
+            location_after_date = LOCATION_AFTER_DATE
+                .find(&folded.value[end..])
+                .map(|m| (timing, end + m.end()));
+        }
+    }
+
+    let cues = LOCATION_CUE
+        .find_iter(&folded.value)
+        .filter(|cue| {
+            !["quy dinh tai", "can cu tai", "phat hien tai", "tru tai"]
                 .iter()
-                .any(|opening| key.starts_with(opening))
-                && key.contains("ngay")
-                && date(first).is_some()
-            {
-                add(fields, ViolationStart, first, &line, true);
-            }
+                .any(|prefix| cue.as_str().trim_end().ends_with(prefix))
+        })
+        .map(|cue| (cue.start(), cue.end()))
+        .chain(location_after_date);
+    for (cue_start, cue_end) in cues {
+        let suffix = &folded.value[cue_end..];
+        let end = LOCATION_END
+            .find(suffix)
+            .map_or(suffix.len(), |m| m.start());
+        let location = original(cue_end, cue_end + end);
+        let citation = ["khoan ", "dieu ", "nghi dinh ", "thong tu ", "van ban "]
+            .iter()
+            .any(|prefix| suffix.starts_with(prefix));
+        if !citation && location.chars().count() <= 240 {
+            let source = evidence(cue_start, cue_end + end);
+            add(fields, ViolationLocation, location, &source, true);
+        }
+    }
+}
+
+fn collect_discovery_date(lines: &[Line], fields: &mut Vec<Candidate>) {
+    static DISCOVERED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r"\b(?:hanh vi )?vi pham(?: hanh chinh)? duoc phat hien (?:vao )?(?:(?:hoi |luc )?[0-9]{{1,2}} gio(?: [0-9]{{1,2}} phut)?,? )?ngay\s+(?P<date>{DATE_PATTERN})"
+        )).unwrap()
+    });
+    if fields.iter().any(|field| field.key == ViolationStart) {
+        return;
+    }
+    for line in lines {
+        let folded = lookup_key(&line.text);
+        if let Some(candidate) = DISCOVERED
+            .captures(&folded)
+            .filter(|c| date(&c["date"]).is_some())
+        {
+            let evidence = Line {
+                text: format!("Ngày phát hiện: {}", line.text),
+                ..line.clone()
+            };
+            add(fields, ViolationStart, &candidate["date"], &evidence, true);
         }
     }
 }
@@ -769,8 +941,11 @@ fn collect(lines: &[Line], heading_index: usize, kind: Kind) -> DetectedDocument
                         lines: 1,
                     });
                 } else {
+                    collect_violation_facts(value, line, &mut doc.case_fields);
                     add(&mut doc.case_fields, key, value, line, false);
                 }
+            } else if key == ViolationStart && lookup_key(value).starts_with("tu ") {
+                collect_violation_facts(value, line, &mut doc.case_fields);
             } else {
                 add(&mut doc.case_fields, key, value, line, false);
             }
@@ -782,6 +957,7 @@ fn collect(lines: &[Line], heading_index: usize, kind: Kind) -> DetectedDocument
     if !party.is_empty() {
         doc.parties.push(party);
     }
+    collect_discovery_date(lines, &mut doc.case_fields);
     if !minutes {
         check_organization_name(&mut doc, lines);
         collect_deputy_signature(lines, &mut doc.case_fields);

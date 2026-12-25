@@ -60,9 +60,9 @@ const SPECS: &[F] = &[
     F::new("legal-document", "Văn bản", Kind::Text),
     F::new("legal-provision", "Điều, khoản, điểm", Kind::Text),
     F::new("sanction", "Hình thức chính", Kind::Select(FORMS)),
-    F::new("fine", "Mức phạt (đồng)", Kind::Number),
+    F::new("fine", "Mức phạt (đồng)", Kind::Money),
     F::new("extra", "Hình thức bổ sung", Kind::Select(SUPPLEMENTARY)),
-    F::new("extra-fine", "Mức phạt bổ sung (đồng)", Kind::Number),
+    F::new("extra-fine", "Mức phạt bổ sung (đồng)", Kind::Money),
     F::new("remedy", "Biện pháp khắc phục", Kind::Text),
     F::new("prevention", "Biện pháp ngăn chặn", Kind::Text),
     F::new("prevention-reason", "Lý do áp dụng ngăn chặn", Kind::Text),
@@ -286,6 +286,7 @@ impl RecordDraft {
             }
             match &case.outcome {
                 Outcome::Sanctioned(decision) => {
+                    add("outcome", CaseOutcomeKind::Sanctioned.label().into());
                     add("decision-number", decision.number.clone());
                     add(
                         "decision-date",
@@ -440,7 +441,7 @@ impl RecordDraft {
     fn collect(&self, ledger: &Ledger, cx: &App) -> Result<Case, Vec<FieldError>> {
         let text = |key| self.fields.value(key, cx);
         let date = |key| self.fields.date(key, cx);
-        let fine = |key| text(key).parse::<i64>().ok();
+        let fine = |key| parse_money(&text(key));
         let subject = self
             .subject_picker
             .read(cx)

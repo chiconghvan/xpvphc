@@ -3,7 +3,7 @@ use super::{
     navigation::Page,
     preview_max_width,
     table::{Header, LedgerTable, Row},
-    widgets::{caption, file_drop_zone, scene_body, scene_header, scene_title, section},
+    widgets::{caption, file_drop_zone, scene_body, scene_title, section},
 };
 use crate::excel_import::{
     self, CellAddress, DetailField, DetailTab, ImportCommit, ImportKind, ImportedRow, Issue,
@@ -260,6 +260,10 @@ impl Shell {
             &self.excel_import.table,
             window,
             |shell, table, event: &TableEvent, window, cx| {
+                if let TableEvent::ColumnWidthsChanged(widths) = event {
+                    table.update(cx, |table, _| table.delegate_mut().remember_widths(widths));
+                    return;
+                }
                 if shell.excel_import.is_busy()
                     || !matches!(shell.excel_import.stage, Stage::Review { .. })
                 {
@@ -314,7 +318,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.navigation.page() != Page::Import || !self.excel_import.show_detail {
+        if !(self.navigation.page() == Page::Settings
+            && self.settings_tab == super::settings::SettingsTab::ExcelImport)
+            || !self.excel_import.show_detail
+        {
             return false;
         }
         self.excel_import.show_detail = false;
@@ -361,6 +368,7 @@ impl Shell {
             return;
         };
         let value = field.value.clone();
+        let is_money = field.is_money;
         let (input, subscription) = if !field.options.is_empty() {
             let options = field
                 .options
@@ -385,7 +393,13 @@ impl Shell {
                 None,
             )
         } else {
-            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            let input = cx.new(|cx| {
+                if is_money {
+                    super::forms::money_input(&value, window, cx)
+                } else {
+                    InputState::new(window, cx).default_value(value)
+                }
+            });
             let subscription = cx.subscribe_in(
                 &input,
                 window,
@@ -785,7 +799,6 @@ impl Shell {
             .gap_3()
             .size_full()
             .min_h_0()
-            .child(scene_header("Nhập Excel", cx))
             .child(scene_body(&self.scroll, layout.child(self.import_status())))
             .into_any_element()
     }
@@ -833,6 +846,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let scene = &self.excel_import;
+        let compact = width < cx.theme().font_size * 43.;
         let (total, valid) = (review.rows.len(), review.valid_count());
         let object = object_name(input.kind);
         let invalid = total - valid;
@@ -856,7 +870,7 @@ impl Shell {
                     body.child(detail_tabs(scene, cx.weak_entity()))
                 })
                 .child(render_row_detail(row, scene, cx.weak_entity(), cx));
-            Self::lookup_preview_frame(
+            self.lookup_preview_frame(
                 "excel-row-preview",
                 Button::new("excel-close-detail").on_click(cx.listener(|shell, _, window, cx| {
                     shell.close_import_detail(window, cx);
@@ -873,7 +887,17 @@ impl Shell {
                 "excel-all"
             })
             .outline()
-            .label(caption)
+            .small()
+            .tooltip(caption)
+            .accessibility_label(caption)
+            .when(compact, |button| {
+                button.icon(if errors_only {
+                    IconName::Info
+                } else {
+                    IconName::FileText
+                })
+            })
+            .when(!compact, |button| button.label(caption))
             .selected(scene.errors_only == errors_only)
             .disabled(scene.is_busy() || scene.editor.is_some())
             .on_click(cx.listener(move |shell, _, _, cx| {
@@ -881,15 +905,19 @@ impl Shell {
                 shell.excel_import.refresh_table(cx);
             }))
         };
+        let confirm_label = if scene.work == Work::Saving {
+            "Đang nhập".to_owned()
+        } else if has_errors {
+            "Xác nhận nhập".to_owned()
+        } else {
+            format!("Xác nhận nhập {valid} {object}")
+        };
         let confirm = Button::new("excel-confirm")
             .primary()
-            .label(if scene.work == Work::Saving {
-                "Đang nhập".to_owned()
-            } else if has_errors {
-                "Xác nhận nhập".to_owned()
-            } else {
-                format!("Xác nhận nhập {valid} {object}")
-            })
+            .accessibility_label(confirm_label.clone())
+            .tooltip(confirm_label.clone())
+            .when(compact, |button| button.icon(IconName::Check))
+            .when(!compact, |button| button.label(confirm_label))
             .disabled(has_errors || scene.is_busy() || scene.editor.is_some())
             .loading(scene.work == Work::Saving)
             .on_click(cx.listener(|shell, _, window, cx| shell.confirm_excel_import(window, cx)));
@@ -909,53 +937,56 @@ impl Shell {
             .min_h_0()
             .min_w_0()
             .child(
-                scene_header("Nhập Excel / Rà soát", cx)
-                    .child(
-                        Button::new("excel-back")
-                            .outline()
-                            .label("Đổi loại nhập")
-                            .disabled(scene.is_busy() || scene.editor.is_some())
-                            .on_click(cx.listener(|shell, _, _, cx| shell.excel_import.reset(cx))),
-                    )
-                    .child(self.choose_import_button("excel-replace", "Chọn lại tệp…", cx))
-                    .child(confirm),
-            )
-            .child(caption(
-                format!(
-                    "{} · {}",
-                    excel_import::filename(&input.path),
-                    input.kind.label()
-                ),
-                cx,
-            ))
-            .child(self.import_status())
-            .child(if has_errors {
-                format!("{total} {object} · {valid} hợp lệ · {invalid} có lỗi")
-            } else {
-                format!("{valid} {object} hợp lệ")
-            })
-            .child(
                 h_flex()
                     .gap_2()
-                    .flex_wrap()
+                    .min_w_0()
                     .when(has_errors, |bar| {
                         bar.child(filter("Tất cả", false))
                             .child(filter("Có lỗi", true))
+                    })
+                    .child(
+                        Button::new("excel-back")
+                            .small()
+                            .outline()
+                            .accessibility_label("Đổi loại nhập")
+                            .tooltip("Đổi loại nhập")
+                            .when(compact, |button| button.icon(IconName::ArrowLeft))
+                            .when(!compact, |button| button.label("Đổi loại nhập"))
+                            .disabled(scene.is_busy() || scene.editor.is_some())
+                            .on_click(cx.listener(|shell, _, _, cx| shell.excel_import.reset(cx))),
+                    )
+                    .child(if compact {
+                        Button::new("excel-replace")
+                            .small()
+                            .icon(IconName::FolderOpen)
+                            .tooltip("Chọn lại tệp…")
+                            .accessibility_label("Chọn lại tệp…")
+                            .disabled(scene.is_busy() || scene.editor.is_some())
+                            .on_click(cx.listener(|shell, _, window, cx| {
+                                shell.choose_import_file(window, cx)
+                            }))
+                    } else {
+                        self.choose_import_button("excel-replace", "Chọn lại tệp…", cx)
+                            .small()
                     })
                     .when(selected.is_some() && !open, |bar| {
                         bar.child(
                             Button::new("excel-details")
                                 .small()
                                 .outline()
-                                .label("Xem nhanh")
+                                .accessibility_label("Xem nhanh")
+                                .tooltip("Xem nhanh")
+                                .when(compact, |button| button.icon(IconName::ChevronLeft))
+                                .when(!compact, |button| button.label("Xem nhanh"))
                                 .on_click(cx.listener(|shell, _, window, cx| {
                                     shell.open_import_detail(window, cx)
                                 })),
                         )
-                    }),
+                    })
+                    .child(confirm.small()),
             )
             .child(Self::preview_workspace(
-                Page::Import,
+                Page::Settings,
                 width,
                 table,
                 open,
@@ -1016,8 +1047,8 @@ impl Shell {
     fn render_import_result(
         &self,
         kind: ImportKind,
-        filename: &str,
-        rows: &[ImportedRow],
+        _filename: &str,
+        _rows: &[ImportedRow],
         cx: &Context<Self>,
     ) -> AnyElement {
         let destination = if kind.is_case() {
@@ -1031,7 +1062,8 @@ impl Shell {
             .min_h_0()
             .gap_2()
             .child(
-                scene_header("Nhập Excel", cx)
+                h_flex()
+                    .gap_2()
                     .child(
                         Button::new("excel-again")
                             .outline()
@@ -1050,11 +1082,6 @@ impl Shell {
                             })),
                     ),
             )
-            .child(format!(
-                "Đã nhập {} {} từ {filename}",
-                rows.len(),
-                object_name(kind)
-            ))
             .child(div().flex_1().min_h_0().min_w_0().child(
                 DataTable::new(&self.excel_import.table).accessibility_label("Hồ sơ đã nhập"),
             ))
@@ -1349,5 +1376,32 @@ fn short_detail_label(label: &str) -> &str {
         "Mã số doanh nghiệp" => "Mã số DN",
         "Số GCN đăng ký kinh doanh" => "Số GCN ĐKKD",
         _ => label,
+    }
+}
+
+impl ImportScene {
+    pub(super) fn status_summary(&self) -> String {
+        if let Some(error) = &self.error {
+            return error.to_string();
+        }
+        match &self.work {
+            Work::Reading(name) => return format!("Đang kiểm tra {name}…"),
+            Work::Saving => return "Đang nhập dữ liệu…".into(),
+            Work::SavingTemplate => return "Đang lưu mẫu Excel…".into(),
+            _ => {}
+        }
+        match &self.stage {
+            Stage::Choose => "Chờ chọn tệp Excel".into(),
+            Stage::Review { input, review } => format!(
+                "{} · {} dòng · {} hợp lệ · {} lỗi",
+                excel_import::filename(&input.path),
+                review.rows.len(),
+                review.valid_count(),
+                review.rows.len() - review.valid_count()
+            ),
+            Stage::Saved { filename, rows, .. } => {
+                format!("{filename} · {} hồ sơ đã tạo", rows.len())
+            }
+        }
     }
 }

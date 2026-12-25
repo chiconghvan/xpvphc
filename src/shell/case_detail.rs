@@ -4,7 +4,8 @@ use super::forms::{FieldSpec, Fields, Kind};
 use super::navigation::{CaseTab, Child};
 use super::widgets::{details, placeholder, scene_title, section, small_table, text_cell};
 use crate::domain::{
-    Attachment as Document, Case, Id, NumberedDocumentKind, Outcome, format_date, money,
+    Attachment as Document, Case, CaseOutcomeKind, Id, NumberedDocumentKind, Outcome, format_date,
+    money,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -50,6 +51,150 @@ pub struct DocumentDraft {
     fields: Fields,
     pub(super) busy: bool,
     error: Option<String>,
+}
+
+fn case_outcome_details(
+    case: &Case,
+    columns: usize,
+    width: gpui_kit::Pixels,
+    overview_link: Option<Button>,
+    cx: &gpui_kit::App,
+) -> AnyElement {
+    let (decision, title) = match &case.outcome {
+        Outcome::Sanctioned(decision) => (
+            decision,
+            if overview_link.is_some() {
+                "Kết quả xử lý"
+            } else {
+                "Quyết định xử phạt"
+            },
+        ),
+        Outcome::Other {
+            kind,
+            basis,
+            reference,
+        } => {
+            let body =
+                if *kind == CaseOutcomeKind::Pending && basis.is_empty() && reference.is_empty() {
+                    div()
+                        .child("Chưa ghi nhận kết quả xử lý")
+                        .into_any_element()
+                } else {
+                    details([
+                        ("Kết quả", kind.label().into()),
+                        ("Căn cứ", basis.clone()),
+                        ("Văn bản liên quan", reference.clone()),
+                    ])
+                    .into_any_element()
+                };
+            return section("Kết quả xử lý", body).into_any_element();
+        }
+    };
+    let overview = overview_link.is_some();
+    let additional_fine: i64 = decision.measures.iter().filter_map(|m| m.fine).sum();
+    let format_fine = |amount| {
+        if amount > 0 {
+            format!("{} ₫", money(amount))
+        } else {
+            "—".into()
+        }
+    };
+    let rows: Vec<_> = decision
+        .measures
+        .iter()
+        .map(|measure| {
+            vec![
+                text_cell(measure.group.label()),
+                text_cell(measure.name.clone()),
+                text_cell(measure.reason.clone()),
+            ]
+        })
+        .collect();
+    v_flex()
+        .gap_3()
+        .child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .children(overview_link),
+        )
+        .when(overview, |body| body.child("Đã ra quyết định xử phạt"))
+        .child(
+            div().id("case-decision-summary").test_support().child(
+                details([
+                    ("Số quyết định", decision.number.clone()),
+                    (
+                        "Ngày ban hành",
+                        decision.date.map_or_else(String::new, format_date),
+                    ),
+                    ("Cơ quan ban hành", decision.issuer.clone()),
+                    ("Người ký", decision.signer.clone()),
+                    ("Chức vụ", decision.signer_title.clone()),
+                    (
+                        "Hình thức chính",
+                        decision
+                            .main
+                            .kind
+                            .map_or("", crate::domain::SanctionKind::label)
+                            .into(),
+                    ),
+                ])
+                .columns(columns),
+            ),
+        )
+        .child(
+            div()
+                .id("case-fine-summary")
+                .test_support()
+                .child(if additional_fine > 0 {
+                    details([
+                        (
+                            "Mức phạt chính",
+                            format_fine(decision.main.fine.unwrap_or_default()),
+                        ),
+                        ("Phạt bổ sung", format_fine(additional_fine)),
+                        ("Tổng tiền phạt", format_fine(case.fine())),
+                    ])
+                    .columns(columns)
+                } else {
+                    details([
+                        (
+                            "Mức phạt chính",
+                            format_fine(decision.main.fine.unwrap_or_default()),
+                        ),
+                        ("Tổng tiền phạt", format_fine(case.fine())),
+                    ])
+                    .columns(columns)
+                }),
+        )
+        .child(details([
+            ("Văn bản", decision.legal_document.clone()),
+            ("Điều, khoản, điểm", decision.provision.clone()),
+        ]))
+        .when(!overview && !case.behavior.is_empty(), |body| {
+            body.child(section("Hành vi vi phạm", case.behavior.clone()))
+        })
+        .when(!decision.circumstances.is_empty(), |body| {
+            body.child(section("Tình tiết", decision.circumstances.clone()))
+        })
+        .when(!rows.is_empty(), |body| {
+            body.child(section(
+                "Biện pháp áp dụng",
+                small_table(
+                    &[("Nhóm", false), ("Biện pháp", false), ("Lý do", false)],
+                    rows,
+                    width,
+                    cx,
+                ),
+            ))
+        })
+        .into_any_element()
 }
 
 impl Shell {
@@ -99,37 +244,53 @@ impl Shell {
                             shell.open(Child::Subject(id), window, cx)
                         }))
                 });
-                section(
-                    "Thông tin vụ việc",
-                    v_flex()
-                        .gap_3()
-                        .child(
-                            details([
-                                ("Ngày vi phạm", case.period.display()),
-                                ("Kết quả xử lý", case.outcome.label().into()),
-                                ("Lĩnh vực", case.sector.clone()),
-                            ])
-                            .columns(columns),
-                        )
-                        .child(details([
-                            ("Địa điểm vi phạm", case.location.clone()),
-                            ("Cơ quan lưu hồ sơ", case.unit.clone()),
-                        ]))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .child("Đối tượng")
-                                .children(parties),
-                        )
-                        .when(!case.behavior.is_empty(), |body| {
-                            body.child(section("Hành vi vi phạm", case.behavior.clone()))
-                        })
-                        .when(!case.notes.is_empty(), |body| {
-                            body.child(section("Ghi chú", case.notes.clone()))
-                        }),
-                )
-                .into_any_element()
+                v_flex()
+                    .gap_4()
+                    .child(case_outcome_details(
+                        case,
+                        columns,
+                        width,
+                        Some(
+                            Button::new("overview-show-decision")
+                                .outline()
+                                .label("Xem quyết định")
+                                .on_click(cx.listener(|shell, _, window, cx| {
+                                    shell.navigation.set_case_tab(CaseTab::Decision);
+                                    shell.scroll_to_top(window, cx);
+                                })),
+                        ),
+                        cx,
+                    ))
+                    .child(section(
+                        "Thông tin vụ việc",
+                        v_flex()
+                            .gap_3()
+                            .child(
+                                details([
+                                    ("Ngày vi phạm", case.period.display()),
+                                    ("Lĩnh vực", case.sector.clone()),
+                                ])
+                                .columns(columns),
+                            )
+                            .child(details([
+                                ("Địa điểm vi phạm", case.location.clone()),
+                                ("Cơ quan lưu hồ sơ", case.unit.clone()),
+                            ]))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child("Đối tượng")
+                                    .children(parties),
+                            )
+                            .when(!case.behavior.is_empty(), |body| {
+                                body.child(section("Hành vi vi phạm", case.behavior.clone()))
+                            })
+                            .when(!case.notes.is_empty(), |body| {
+                                body.child(section("Ghi chú", case.notes.clone()))
+                            }),
+                    ))
+                    .into_any_element()
             }
             CaseTab::Minutes => {
                 if let Some(minutes) = &case.minutes {
@@ -155,91 +316,7 @@ impl Shell {
                         .into_any_element()
                 }
             }
-            CaseTab::Decision => match &case.outcome {
-                Outcome::Sanctioned(decision) => {
-                    let rows = decision
-                        .measures
-                        .iter()
-                        .map(|measure| {
-                            vec![
-                                text_cell(measure.group.label()),
-                                text_cell(measure.name.clone()),
-                                text_cell(measure.reason.clone()),
-                            ]
-                        })
-                        .collect::<Vec<_>>();
-                    v_flex()
-                        .gap_4()
-                        .child(section(
-                            "Quyết định xử phạt",
-                            v_flex()
-                                .gap_3()
-                                .child(
-                                    details([
-                                        ("Số quyết định", decision.number.clone()),
-                                        (
-                                            "Ngày ban hành",
-                                            decision.date.map_or_else(String::new, format_date),
-                                        ),
-                                        ("Cơ quan ban hành", decision.issuer.clone()),
-                                        (
-                                            "Tiền phạt",
-                                            if case.fine() == 0 {
-                                                "—".into()
-                                            } else {
-                                                format!("{} ₫", money(case.fine()))
-                                            },
-                                        ),
-                                        ("Người ký", decision.signer.clone()),
-                                        ("Chức vụ", decision.signer_title.clone()),
-                                    ])
-                                    .columns(columns),
-                                )
-                                .child(details([
-                                    ("Văn bản", decision.legal_document.clone()),
-                                    ("Điều, khoản, điểm", decision.provision.clone()),
-                                    (
-                                        "Hình thức chính",
-                                        decision
-                                            .main
-                                            .kind
-                                            .map_or("", crate::domain::SanctionKind::label)
-                                            .into(),
-                                    ),
-                                ]))
-                                .when(!case.behavior.is_empty(), |body| {
-                                    body.child(section("Hành vi vi phạm", case.behavior.clone()))
-                                })
-                                .when(!decision.circumstances.is_empty(), |body| {
-                                    body.child(section("Tình tiết", decision.circumstances.clone()))
-                                }),
-                        ))
-                        .when(!rows.is_empty(), |view| {
-                            view.child(section(
-                                "Biện pháp áp dụng",
-                                small_table(
-                                    &[("Nhóm", false), ("Biện pháp", false), ("Lý do", false)],
-                                    rows,
-                                    cx,
-                                ),
-                            ))
-                        })
-                        .into_any_element()
-                }
-                Outcome::Other {
-                    kind,
-                    basis,
-                    reference,
-                } => section(
-                    "Kết quả xử lý",
-                    details([
-                        ("Kết quả", kind.label().into()),
-                        ("Căn cứ", basis.clone()),
-                        ("Văn bản liên quan", reference.clone()),
-                    ]),
-                )
-                .into_any_element(),
-            },
+            CaseTab::Decision => case_outcome_details(case, columns, width, None, cx),
             CaseTab::Documents => self.render_documents(case, cx),
         };
         v_flex()

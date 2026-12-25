@@ -1,4 +1,4 @@
-use crate::domain::{FieldError, parse_date};
+use crate::domain::{FieldError, money, parse_date};
 use chrono::NaiveDate;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt;
@@ -9,24 +9,83 @@ use gpui_kit::component::{
     form::{Field, Form},
     h_flex,
     input::{
-        Input, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton, InputState,
-        NumberInput, Textarea, TextareaState,
+        Input, InputEvent, InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton,
+        InputState, Textarea, TextareaState,
     },
     select::{Select, SelectState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, Entity, Focusable, ScrollHandle, SharedString, Window, div, rems,
+    AnyElement, App, Context, Div, Entity, Focusable, ScrollHandle, SharedString, Window, div, rems,
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+pub(super) fn money_input(
+    initial: &str,
+    window: &mut Window,
+    cx: &mut Context<InputState>,
+) -> InputState {
+    let initial = crate::domain::parse_money(initial).map_or_else(|| initial.to_owned(), money);
+    let entity = cx.entity();
+    // Kit 0.13 treats dots as decimals when validating its number mask.
+    // Keep the Kit text input and group its digits after each edit.
+    cx.subscribe_in(
+        &entity,
+        window,
+        |input, _, event: &InputEvent, window, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            let value = input.value();
+            let digits = value.replace('.', "");
+            let Ok(amount) = digits.parse() else { return };
+            let formatted = money(amount);
+            if formatted == value.as_ref() {
+                return;
+            }
+            let offset = |position| {
+                let digits = value
+                    .bytes()
+                    .take(position)
+                    .filter(u8::is_ascii_digit)
+                    .count();
+                if digits == 0 {
+                    return 0;
+                }
+                formatted
+                    .bytes()
+                    .enumerate()
+                    .filter(|(_, byte)| byte.is_ascii_digit())
+                    .nth(digits - 1)
+                    .map_or(formatted.len(), |(index, _)| index + 1)
+            };
+            let selections = input
+                .selections()
+                .into_iter()
+                .map(|(range, reversed)| (offset(range.start)..offset(range.end), reversed))
+                .collect();
+            input.replace_all(formatted, window, cx);
+            input.set_selections(selections, cx);
+        },
+    )
+    .detach();
+    InputState::new(window, cx)
+        .default_value(initial)
+        .validate(|value, _| {
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                && (value.is_empty() || value.replace('.', "").parse::<i64>().is_ok())
+        })
+}
 
 #[derive(Clone, Copy)]
 pub enum Kind {
     Text,
     Long,
     Date,
-    Number,
+    Money,
     Select(&'static [&'static str]),
 }
 
@@ -78,7 +137,6 @@ enum Control {
     Text(Entity<InputState>),
     Long(Entity<TextareaState>),
     Date(Entity<DatePickerState>),
-    Number(Entity<InputState>),
     Select(Entity<SelectState<Vec<SharedString>>>),
 }
 
@@ -111,47 +169,47 @@ impl Fields {
                     .iter()
                     .find(|(key, _)| *key == spec.key)
                     .map(|(_, value)| *value);
-                let control =
-                    match spec.kind {
-                        Kind::Text => Control::Text(cx.new(|cx| {
+                let control = match spec.kind {
+                    Kind::Text => {
+                        Control::Text(cx.new(|cx| {
                             InputState::new(window, cx).default_value(value.unwrap_or(""))
-                        })),
-                        Kind::Long => Control::Long(cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .default_value(value.unwrap_or(""))
-                                .rows(3)
-                        })),
-                        Kind::Date => Control::Date(cx.new(|cx| {
-                            let mut state =
-                                DatePickerState::new(window, cx).date_format("%d/%m/%Y");
-                            if let Some(date) = value.and_then(|value| value.parse().ok()) {
-                                state.set_date(Date::Single(Some(date)), window, cx);
-                            }
-                            state
-                        })),
-                        Kind::Number => Control::Number(cx.new(|cx| {
-                            InputState::new(window, cx).default_value(value.unwrap_or(""))
-                        })),
-                        Kind::Select(items) => Control::Select(cx.new(|cx| {
-                            let options = overrides
-                                .iter()
-                                .find(|(key, _)| *key == spec.key)
-                                .map(|(_, values)| {
-                                    values
-                                        .iter()
-                                        .cloned()
-                                        .map(Into::into)
-                                        .collect::<Vec<SharedString>>()
-                                })
-                                .unwrap_or_else(|| items.iter().copied().map(Into::into).collect());
-                            let selected = value
-                                .and_then(|value| {
-                                    options.iter().position(|item| item.as_ref() == value)
-                                })
-                                .map(IndexPath::new);
-                            SelectState::new(options, selected, window, cx)
-                        })),
-                    };
+                        }))
+                    }
+                    Kind::Long => Control::Long(cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .default_value(value.unwrap_or(""))
+                            .rows(3)
+                    })),
+                    Kind::Date => Control::Date(cx.new(|cx| {
+                        let mut state = DatePickerState::new(window, cx).date_format("%d/%m/%Y");
+                        if let Some(date) = value.and_then(|value| value.parse().ok()) {
+                            state.set_date(Date::Single(Some(date)), window, cx);
+                        }
+                        state
+                    })),
+                    Kind::Money => {
+                        Control::Text(cx.new(|cx| money_input(value.unwrap_or(""), window, cx)))
+                    }
+                    Kind::Select(items) => Control::Select(cx.new(|cx| {
+                        let options = overrides
+                            .iter()
+                            .find(|(key, _)| *key == spec.key)
+                            .map(|(_, values)| {
+                                values
+                                    .iter()
+                                    .cloned()
+                                    .map(Into::into)
+                                    .collect::<Vec<SharedString>>()
+                            })
+                            .unwrap_or_else(|| items.iter().copied().map(Into::into).collect());
+                        let selected = value
+                            .and_then(|value| {
+                                options.iter().position(|item| item.as_ref() == value)
+                            })
+                            .map(IndexPath::new);
+                        SelectState::new(options, selected, window, cx)
+                    })),
+                };
                 (spec.key, (spec, control))
             })
             .collect();
@@ -163,7 +221,7 @@ impl Fields {
 
     pub fn value(&self, key: &str, cx: &App) -> String {
         match &self.controls[key].1 {
-            Control::Text(state) | Control::Number(state) => state.read(cx).value().trim().into(),
+            Control::Text(state) => state.read(cx).value().trim().into(),
             Control::Long(state) => state.read(cx).value().trim().into(),
             Control::Select(state) => state
                 .read(cx)
@@ -215,9 +273,7 @@ impl Fields {
             return;
         };
         match control {
-            Control::Text(state) | Control::Number(state) => {
-                state.read(cx).focus_handle(cx).focus(window, cx)
-            }
+            Control::Text(state) => state.read(cx).focus_handle(cx).focus(window, cx),
             Control::Long(state) => state.read(cx).focus_handle(cx).focus(window, cx),
             Control::Date(state) => state.read(cx).focus_handle(cx).focus(window, cx),
             Control::Select(state) => {
@@ -286,7 +342,7 @@ impl Fields {
                 .children(keys.into_iter().map(|(key, label)| {
                     let spec = self.controls[key].0;
                     let width = spec.width.or(match spec.kind {
-                        Kind::Date | Kind::Number => Some(12.0),
+                        Kind::Date | Kind::Money => Some(12.0),
                         _ => None,
                     });
                     let field = self.wrap_for_reveal(
@@ -398,11 +454,6 @@ impl Fields {
             Control::Date(state) => DatePicker::new(state)
                 .placeholder("dd/mm/yyyy")
                 .cleanable(true)
-                .disabled(disabled)
-                .w_full()
-                .into_any_element(),
-            Control::Number(state) => NumberInput::new(state)
-                .accessibility_label(label)
                 .disabled(disabled)
                 .w_full()
                 .into_any_element(),

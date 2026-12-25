@@ -4,32 +4,32 @@ use gpui_kit::assets::IconName;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
+    Dashboard,
     Cases,
     Subjects,
     Measures,
     NumberedDocuments,
-    Import,
     Trash,
     Settings,
 }
 
 impl Page {
     pub const ALL: [Self; 6] = [
+        Self::Dashboard,
         Self::Cases,
         Self::Subjects,
         Self::Measures,
         Self::NumberedDocuments,
-        Self::Import,
         Self::Trash,
     ];
 
     pub const fn icon(self) -> IconName {
         match self {
+            Self::Dashboard => IconName::LayoutDashboard,
             Self::Cases => IconName::BookOpenText,
             Self::Subjects => IconName::Users,
             Self::Measures => IconName::Gavel,
             Self::NumberedDocuments => IconName::FileText,
-            Self::Import => IconName::Upload,
             Self::Trash => IconName::Trash,
             Self::Settings => IconName::Settings,
         }
@@ -37,11 +37,11 @@ impl Page {
 
     pub const fn id(self) -> &'static str {
         match self {
+            Self::Dashboard => "nav-dashboard",
             Self::Cases => "nav-cases",
             Self::Subjects => "nav-subjects",
             Self::Measures => "nav-measures",
             Self::NumberedDocuments => "nav-numbered-documents",
-            Self::Import => "nav-import",
             Self::Trash => "nav-trash",
             Self::Settings => "nav-settings",
         }
@@ -49,11 +49,11 @@ impl Page {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Dashboard => "Tổng quan",
             Self::Cases => "Sổ vụ việc",
             Self::Subjects => "Đối tượng",
             Self::Measures => "Biện pháp áp dụng",
             Self::NumberedDocuments => "Cấp số văn bản",
-            Self::Import => "Nhập Excel",
             Self::Trash => "Thùng rác",
             Self::Settings => "Cài đặt",
         }

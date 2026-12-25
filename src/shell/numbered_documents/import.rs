@@ -451,6 +451,10 @@ impl ReviewField {
                     .default_value(candidate.value.clone())
                     .rows(3)
             }))
+        } else if candidate.key == Key::Fine {
+            ReviewInput::Text(
+                cx.new(|cx| crate::shell::forms::money_input(&candidate.value, window, cx)),
+            )
         } else {
             ReviewInput::Text(
                 cx.new(|cx| InputState::new(window, cx).default_value(candidate.value.clone())),

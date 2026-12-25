@@ -728,7 +728,7 @@ pub fn lookup_key(value: &str) -> String {
 }
 
 pub fn money(value: i64) -> String {
-    let digits = value.to_string();
+    let digits = value.unsigned_abs().to_string();
     let first = digits.len() % 3;
     let mut result = digits[..first].to_owned();
     for chunk in digits.as_bytes()[first..].chunks(3) {
@@ -737,5 +737,27 @@ pub fn money(value: i64) -> String {
         }
         result.push_str(std::str::from_utf8(chunk).expect("ASCII digits"));
     }
-    result
+    if value < 0 {
+        format!("-{result}")
+    } else {
+        result
+    }
+}
+
+/// Parse whole đồng, either as digits or with Vietnamese thousands grouping.
+pub fn parse_money(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let mut groups = value.split('.');
+    let first = groups.next()?;
+    if first.is_empty() || !first.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    if value.contains('.')
+        && (first.len() > 3
+            || !groups
+                .all(|group| group.len() == 3 && group.bytes().all(|byte| byte.is_ascii_digit())))
+    {
+        return None;
+    }
+    value.replace('.', "").parse().ok()
 }
