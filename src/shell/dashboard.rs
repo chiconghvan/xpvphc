@@ -4,6 +4,16 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{chart::BarChart, status_bar::StatusBar};
 use widgets::section;
 
+fn stats_share(bars: usize) -> f32 {
+    match bars {
+        0..=3 => 0.50,
+        4..=6 => 0.45,
+        7..=9 => 0.40,
+        10..=12 => 0.35,
+        _ => 0.30,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DashboardData {
     count: usize,
@@ -263,32 +273,92 @@ impl Shell {
             };
             *series.entry(label).or_default() += count;
         }
-        let mut series: Vec<_> = series.into_iter().rev().take(12).collect();
-        series.reverse();
-        let body = v_flex()
+        let series: Vec<_> = series.into_iter().collect();
+        let rem = cx.theme().font_size;
+        let stacked = width < rem * 42.;
+        let share = stats_share(series.len());
+        let metric = |title: &'static str, value: String| {
+            v_flex()
+                .id(title)
+                .min_w_0()
+                .flex_1()
+                .justify_center()
+                .gap_1()
+                .p_3()
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .child(caption(title, cx))
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(value),
+                )
+        };
+        let stats = section(
+            "Thống kê",
+            v_flex()
+                .gap_2()
+                .flex_grow(1.)
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .flex_grow(1.)
+                        .when(width < rem * 21., |row| row.flex_col())
+                        .child(metric("Tổng vụ việc", data.count.to_string()))
+                        .child(metric("Đối tượng", data.subjects.to_string())),
+                )
+                .child(metric("Đã xử phạt", data.sanctioned.to_string()))
+                .child(metric("Tổng tiền phạt", format!("{} đ", money(data.fine)))),
+        )
+        .min_w_0()
+        .when(!stacked, |panel| {
+            panel.flex_basis(gpui_kit::relative(share)).min_w(rems(19.))
+        });
+        let chart_width = if stacked {
+            width
+        } else {
+            (width * (1. - share)).min(width - rem * 19.)
+        };
+        let plot = div().min_h(rems(18.)).flex_grow(1.).w_full();
+        let plot = if series.is_empty() {
+            plot.flex()
+                .items_center()
+                .justify_center()
+                .child(caption("Không có dữ liệu trong kỳ", cx))
+        } else {
+            let show_values = chart_width >= rem * (5. + series.len() as f32 * 3.);
+            let mut chart = BarChart::new(series)
+                .accessibility_label("Số vụ việc theo thời gian")
+                .band(|v: &(String, usize)| v.0.clone())
+                .value(|v| v.1 as f64)
+                .band_tick_count(((chart_width / rem - 5.) / 5.).max(1.) as usize)
+                .padding_inner(0.32)
+                .padding_outer(0.16)
+                .max_band_width(rem * 6.)
+                .value_axis(true);
+            if show_values {
+                chart = chart.label(|v| v.1.to_string());
+            }
+            plot.child(chart)
+        };
+        let panels = div()
+            .flex()
             .gap_4()
+            .when(stacked, |row| row.flex_col())
+            .child(stats.id("dashboard-stats").test_support())
             .child(
-                details([
-                    ("Tổng vụ việc", data.count.to_string()),
-                    ("Đối tượng", data.subjects.to_string()),
-                    ("Đã xử phạt", data.sanctioned.to_string()),
-                    ("Tổng tiền phạt", format!("{} đ", money(data.fine))),
-                ])
-                .columns(if width < cx.theme().font_size * 37. {
-                    1
-                } else {
-                    2
-                }),
-            )
-            .child(section(
-                "Vụ việc theo thời gian",
-                div().h(rems(18.)).w_full().child(
-                    BarChart::new(series)
-                        .band(|v: &(String, usize)| v.0.clone())
-                        .value(|v| v.1 as f64)
-                        .value_axis(true),
-                ),
-            ))
+                section("Vụ việc theo thời gian", plot)
+                    .id("dashboard-chart")
+                    .test_support()
+                    .min_w_0()
+                    .when(!stacked, |panel| panel.flex_1()),
+            );
+        let body = v_flex()
+            .gap_2()
+            .child(panels)
             .when(data.missing > 0, |body| {
                 body.child(caption(
                     format!("{} vụ việc chưa có ngày vi phạm", data.missing),
@@ -340,6 +410,21 @@ impl Shell {
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+
+    #[test]
+    fn dashboard_panel_proportions() {
+        for (range, share) in [
+            (0..=3, 0.50),
+            (4..=6, 0.45),
+            (7..=9, 0.40),
+            (10..=12, 0.35),
+            (13..=24, 0.30),
+        ] {
+            for bars in range {
+                assert_eq!(stats_share(bars), share);
+            }
+        }
+    }
 
     #[test]
     fn totals_exclude_trash_and_deduplicate_subjects() {

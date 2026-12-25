@@ -1587,6 +1587,15 @@ fn dashboard_and_status_stay_inside_the_workspace(cx: &mut TestAppContext) {
         visual.simulate_resize(size(px(width), px(height)));
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
+            let stats = window.find("dashboard-stats").bounds();
+            let chart = window.find("dashboard-chart").bounds();
+            if width >= 1024. {
+                assert!(stats.right() < chart.origin.x);
+                assert_eq!(stats.origin.y, chart.origin.y);
+                assert_eq!(stats.size.height, chart.size.height);
+            } else if width <= 640. {
+                assert!(stats.bottom() < chart.origin.y);
+            }
             let status = window.find("app-status-bar").bounds();
             let content = window.find("page-content").bounds();
             assert!(status.origin.x >= content.origin.x);

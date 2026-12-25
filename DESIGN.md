@@ -53,5 +53,6 @@ Bản HTML cũ được lưu cục bộ tại `docs/mockup/README.md` để tham
 ## Tổng quan
 
 - Tổng quan mở mặc định và nằm đầu sidebar. Mặc định lọc theo năm hiện tại, hỗ trợ lọc theo thời gian và lĩnh vực, hiển thị biểu đồ cột theo tháng hoặc quý. Số liệu loại trừ hồ sơ trong Thùng rác.
+- Thống kê nằm bên trái biểu đồ, hai khối cao bằng nhau. Phần thống kê chiếm từ 50% xuống 30% khi số kỳ tăng, giữ chiều rộng tối thiểu để đọc số liệu. Cửa sổ hẹp xếp hai khối theo chiều dọc. Biểu đồ hiển thị mọi kỳ có dữ liệu trong bộ lọc, tự điều chỉnh độ rộng cột và mật độ nhãn.
 - Các nút trên Tổng quan có nhãn hiển thị, thanh lọc có thể xuống hàng khi cửa sổ hẹp.
 - Bảng chi tiết sử dụng cột có độ rộng riêng và cho nội dung dài xuống dòng. Trên cửa sổ hẹp, các bản ghi chuyển sang danh sách nhãn và giá trị. Các bảng tra cứu giữ chiều cao hàng của DataTable, cho phép kéo cột và nhấp đúp để tự căn cột với nội dung.
